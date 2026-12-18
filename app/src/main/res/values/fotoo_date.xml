@@ -1,4 +1,4 @@
 <resources>
     <string name="fotoo_date_label">Slideshow 촬영 장소</string>
-    <string name="fotoo_date_description">Fotoo 슬라이드 화면의 촬영 날짜가 표시되는 항목만 읽어 Y700에 저장된 위치와 대조합니다. 화면 내용과 촬영 날짜를 외부로 전송하지 않습니다.</string>
+    <string name="fotoo_date_description">Fotoo 슬라이드 화면의 촬영 날짜가 표시되는 항목만 읽어 Y700에 저장된 위치와 대조합니다. 화면 내용과 촬영 날짜를 외부로 전송하지 않습니다. 사용자가 설정한 카메라 야간 중지 시작에는 화면을 한 번 끌 수 있습니다.</string>
 </resources>

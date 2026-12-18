@@ -134,7 +134,7 @@ class DirectVoiceActivity:Activity(){
         section("카메라 움직임 감지")
         motionStatus=label("○  중지",16f)
         controls({stopMotion()},{startMotion()})
-        label("Yakk를 종료한 후 시작하세요. 카메라 화면은 저장·전송하지 않습니다. 액자 모드가 실행 중일 때만 움직임으로 화면을 켭니다.")
+        label("카메라 화면은 저장·전송하지 않습니다. 액자 모드가 실행 중일 때만 움직임으로 화면을 켭니다.")
         section("카메라 감지 설정")
         fun motionSwitch(key:String,title:String,default:Boolean){
             target.addView(Switch(this).apply{
@@ -157,6 +157,7 @@ class DirectVoiceActivity:Activity(){
         }
         timeSetting(MotionLogic.START,"중지 시작",MotionLogic.DEFAULT_START)
         timeSetting(MotionLogic.END,"감지 재개",MotionLogic.DEFAULT_END)
+        label("야간 중지 시작 3초 뒤 그날 한 번 화면을 끕니다. Slideshow 촬영 장소 접근성이 켜져 있고 보안 잠금이 없는 기기에서만 작동합니다.")
         label("자정을 넘는 시간대도 지원합니다. 시작과 종료가 같으면 예약 중지를 적용하지 않습니다. 절전 상태에서는 재개가 지연될 수 있습니다.")
         motionSwitch(MotionLogic.BACK,"후면 카메라 사용 (OFF: 전면)",false)
         val sensitivity=label("감도 · "+p.getInt(MotionLogic.SENSITIVITY,60)+"%")

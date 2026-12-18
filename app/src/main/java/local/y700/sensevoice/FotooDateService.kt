@@ -4,6 +4,7 @@ import android.accessibilityservice.AccessibilityService
 import android.graphics.Paint
 import android.graphics.Rect
 import android.graphics.RectF
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -26,6 +27,11 @@ class FotooDateService : AccessibilityService() {
         @Volatile internal var caption: FotooCaption? = null
             private set
         internal fun refresh() { active?.readFotooDate() }
+        /** Explicit motion night schedule only; do not attempt an unsecured/keyguard bypass. */
+        internal fun requestNightScreenOff():Boolean {
+            if(Build.VERSION.SDK_INT<28)return false
+            return runCatching{active?.performGlobalAction(AccessibilityService.GLOBAL_ACTION_LOCK_SCREEN)==true}.getOrDefault(false)
+        }
     }
 
     private val main = Handler(Looper.getMainLooper())

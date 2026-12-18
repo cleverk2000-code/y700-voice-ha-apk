@@ -12,6 +12,7 @@ import android.os.*
 import android.util.Size
 import android.util.Log
 import java.time.*
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.abs
 
 /** Explicitly started from the visible activity. Frames are sampled in memory and never stored. */
@@ -27,7 +28,10 @@ class MotionService:Service(){
             private set
         @Volatile private var instance:MotionService?=null
         internal fun alarmTick(){instance?.let{it.worker.post{it.evaluate()}}}
-        internal fun settingsChanged(){instance?.let{it.worker.post{it.evaluate()}}}
+        internal fun settingsChanged(){instance?.let{
+            it.scheduleRevision.incrementAndGet()
+            it.worker.post{it.nightOff.reset();it.resetMotion();it.evaluate()}
+        }}
     }
     private lateinit var thread:HandlerThread
     private lateinit var worker:Handler
@@ -42,6 +46,10 @@ class MotionService:Service(){
     private var epoch=0L
     private var selectedBack:Boolean?=null
     private var previous:IntArray?=null
+    private var previousAt=0L
+    private val nightOff=MotionLogic.NightOffGate()
+    private val scheduleRevision=AtomicLong()
+    private var nightStatus:String?=null
     private var consecutive=0
     private var lastSample=0L
     private var lastFrame=0L
@@ -57,7 +65,19 @@ class MotionService:Service(){
     @Volatile private var closed=false
     private val tick=Runnable{evaluate()}
     private val receiver=object:BroadcastReceiver(){
-        override fun onReceive(c:Context,i:Intent){if(!closed)worker.post{evaluate()}}
+        override fun onReceive(c:Context,i:Intent){
+            if(closed)return
+            val timeChanged=i.action==Intent.ACTION_TIME_CHANGED||i.action==Intent.ACTION_TIMEZONE_CHANGED
+            if(timeChanged)scheduleRevision.incrementAndGet()
+            worker.post{
+                if(timeChanged)nightOff.reset()
+                if(i.action==Intent.ACTION_SCREEN_ON||i.action==Intent.ACTION_SCREEN_OFF){
+                    resetMotion()
+                    warmUntil=maxOf(warmUntil,SystemClock.elapsedRealtime()+1200L)
+                }
+                evaluate()
+            }
+        }
     }
     override fun onBind(i:Intent?)=null
     override fun onCreate(){
@@ -110,8 +130,9 @@ class MotionService:Service(){
             report("카메라 시작 제한 · 앱 화면에서 다시 시작")
             stopSelf();return START_NOT_STICKY
         }
+        if(i?.action=="restart")scheduleRevision.incrementAndGet()
         worker.post{
-            if(i?.action=="restart"){closeCamera();retryAfter=0;failures=0}
+            if(i?.action=="restart"){nightOff.reset();closeCamera();retryAfter=0;failures=0}
             if(i==null)Log.i("Y700Motion","SYSTEM_STICKY_RESTART")
             evaluate()
         }
@@ -119,10 +140,31 @@ class MotionService:Service(){
         // gate remains enforced by the OS; a denied restart is recovered on visible UI.
         return START_STICKY
     }
-    private fun quietNow():Boolean{
+    private fun quietNow(now:ZonedDateTime=ZonedDateTime.now(),p:SharedPreferences=prefs(this))=
+        p.getBoolean(MotionLogic.NIGHT,true)&&MotionLogic.quiet(now.hour*60+now.minute,
+            p.getInt(MotionLogic.START,MotionLogic.DEFAULT_START),p.getInt(MotionLogic.END,MotionLogic.DEFAULT_END))
+
+    private fun requestScheduledScreenOff(plan:MotionLogic.NightOff,nightStart:Int,nightEnd:Int,zone:ZoneId,revision:Long){
         val p=prefs(this)
-        val now=LocalTime.now()
-        return p.getBoolean(MotionLogic.NIGHT,true)&&MotionLogic.quiet(now.hour*60+now.minute,p.getInt(MotionLogic.START,MotionLogic.DEFAULT_START),p.getInt(MotionLogic.END,MotionLogic.DEFAULT_END))
+        if(scheduleRevision.get()!=revision||p.getString(MotionLogic.LAST_NIGHT_OFF,null)==plan.date)return
+        if(!p.edit().putString(MotionLogic.LAST_NIGHT_OFF,plan.date).commit())return
+        main.post{
+            val now=ZonedDateTime.now()
+            val wall=now.toInstant().toEpochMilli()
+            if(closed||scheduleRevision.get()!=revision||MasterPause.paused(this)||!p.getBoolean(MotionLogic.ENABLED,false)||
+                now.zone!=zone||!quietNow(now,p)||wall !in plan.at..plan.expires||
+                p.getInt(MotionLogic.START,MotionLogic.DEFAULT_START)!=nightStart||
+                p.getInt(MotionLogic.END,MotionLogic.DEFAULT_END)!=nightEnd)return@post
+            val keyguard=getSystemService(KeyguardManager::class.java)
+            val result=when{
+                !power.isInteractive->"야간 중지 · 화면 꺼짐"
+                FrameService.voiceActive()->"야간 중지 · 음성 사용 중 화면 유지"
+                keyguard.isKeyguardSecure->"야간 중지 · 보안 잠금으로 화면 유지"
+                FotooDateService.requestNightScreenOff()->"야간 중지 · 화면 끄기 요청"
+                else->"야간 중지 · 화면 끄기 접근성 필요"
+            }
+            worker.post{if(!closed&&quietNow()){nightStatus=result;report(result)}}
+        }
     }
     private fun alarmIntent()=PendingIntent.getBroadcast(this,33,Intent(this,MotionScheduleReceiver::class.java),PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
     private var alarmAt=0L
@@ -157,12 +199,25 @@ class MotionService:Service(){
         worker.removeCallbacks(tick)
         val p=prefs(this)
         if(!p.getBoolean(MotionLogic.ENABLED,false)){closeCamera();releaseCpu();releaseDisplay();main.post{stopSelf()};return}
-        if(quietNow()){
-            closeCamera();releaseDisplay();releaseCpu()
-            report("야간 중지 · 카메라 해제")
+        val revision=scheduleRevision.get()
+        val z=ZonedDateTime.now()
+        val wall=z.toInstant().toEpochMilli()
+        val start=p.getInt(MotionLogic.START,MotionLogic.DEFAULT_START)
+        val end=p.getInt(MotionLogic.END,MotionLogic.DEFAULT_END)
+        val plan=nightOff.observe(z,SystemClock.elapsedRealtime(),p.getBoolean(MotionLogic.NIGHT,true),start,end,revision)
+        if(quietNow(z,p)){
+            closeCamera();releaseDisplay()
+            if(plan==null||wall>=plan.at)releaseCpu()
+            if(plan!=null&&wall>=plan.at){
+                nightOff.finish()
+                requestScheduledScreenOff(plan,start,end,z.zone,revision)
+            }
+            report(nightStatus?:"야간 중지 · 카메라 해제")
             scheduleMorning()
-            worker.postDelayed(tick,15000);return
+            worker.postDelayed(tick,if(plan!=null&&wall<plan.at)(plan.at-wall).coerceAtLeast(1) else 15000)
+            return
         }
+        nightStatus=null
         cancelAlarm()
         if(checkSelfPermission(Manifest.permission.CAMERA)!=PackageManager.PERMISSION_GRANTED){
             closeCamera();releaseCpu();releaseDisplay();report("카메라 권한 필요");worker.postDelayed(tick,15000);return
@@ -258,8 +313,10 @@ class MotionService:Service(){
                 if(at>=buffer.limit())return
                 sample[y*32+x]=buffer.get(at).toInt() and 255
             }
-            val old=previous;previous=sample
-            if(old==null||now<warmUntil){consecutive=0;return}
+            val old=previous
+            val priorAt=previousAt
+            previous=sample;previousAt=now
+            if(old==null||!MotionLogic.canCompare(priorAt,now,interval,warmUntil)){consecutive=0;scorePercent=0;return}
             val sensitivity=p.getInt(MotionLogic.SENSITIVITY,MotionLogic.DEFAULT_SENSITIVITY).coerceIn(1,100)
             val score=MotionLogic.score(old,sample,sensitivity)
             scorePercent=(score*100).toInt()
@@ -316,8 +373,11 @@ class MotionService:Service(){
             pkg!=null&&pkg==prefs(this).getString("frame_package",PhotoFrameController.DEFAULT_FRAME)
         }catch(_:Exception){false}
     }
+    private fun resetMotion(){
+        previous=null;previousAt=0L;consecutive=0;lastSample=0L;scorePercent=0
+    }
     private fun closeCamera(){
-        ++epoch;opening=false;selectedBack=null;previous=null;consecutive=0;lastSample=0;lastFrame=0;lastHealthy=0;scorePercent=0
+        ++epoch;opening=false;selectedBack=null;resetMotion();lastFrame=0;lastHealthy=0
         try{session?.close()}catch(_:Exception){};session=null
         try{camera?.close()}catch(_:Exception){};camera=null
         try{reader?.close()}catch(_:Exception){};reader=null
