@@ -1,0 +1,10 @@
+Melon pronunciation assets (general words; no song or artist title corpus)
+
+CMUdict: Carnegie Mellon University, 1993–2015; BSD-like terms in LICENSE-CMUdict.txt.
+g2pK: Kyubyong Park, Apache 2.0; LICENSE-g2pK.txt. Pronunciation forms were generated using the pinned conversion code.
+Official loanword examples: 국립국어원 외래어 표기법 용례, https://www.korean.go.kr/front/foreignSpell/foreignSpellList.do?mn_id=96 .
+The pinned data mirror is muik/transliteration, 55539265f4ba8eb4c008cdda74b62c8571b87c52.
+wordfreq 3.1.1: Robyn Speer and contributors. Numerical frequencies are adapted and rounded from wordfreq data (CC BY-SA 4.0); redistribution of the derived frequency data is under CC BY-SA 4.0.
+https://creativecommons.org/licenses/by-sa/4.0/
+Source and underlying data attribution (including OpenSubtitles): https://github.com/rspeer/wordfreq/tree/v3.1.1
+The input retrieval and asset generation scripts are included in source.

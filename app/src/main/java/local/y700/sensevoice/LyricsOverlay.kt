@@ -1,0 +1,243 @@
+package local.y700.sensevoice
+
+import android.content.Context
+import android.graphics.*
+import android.media.MediaMetadata
+import android.media.session.MediaController
+import android.media.session.PlaybackState
+import android.net.Uri
+import android.os.*
+import android.text.TextPaint
+import android.text.TextUtils
+import android.text.Layout
+import android.text.StaticLayout
+import android.util.Log
+import android.view.*
+import okhttp3.*
+import org.json.*
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.Executors
+
+/** One Fotoo-only lyric card, independent of the music metadata and weather cards. */
+internal class LyricsOverlay(private val context:Context){
+    private val main=Handler(Looper.getMainLooper())
+    private val wm=context.getSystemService(WindowManager::class.java)
+    private val http=OkHttpClient.Builder().connectTimeout(6,TimeUnit.SECONDS).readTimeout(8,TimeUnit.SECONDS).callTimeout(12,TimeUnit.SECONDS).followRedirects(false).build()
+    private val worker=Executors.newSingleThreadExecutor()
+    private data class Cache(val lines:List<LyricLine>,val expires:Long)
+    private val cache=object:LinkedHashMap<LyricTrack,Cache>(16,.75f,true){
+        override fun removeEldestEntry(eldest:MutableMap.MutableEntry<LyricTrack,Cache>?)=size>12
+    }
+    private var track:LyricTrack?=null
+    private var lines=emptyList<LyricLine>()
+    private var view:LyricView?=null
+    @Volatile private var request:Call?=null
+    private var generation=0L
+    private var pending=false
+    private var nextFetch=0L
+    @Volatile private var closed=false
+    private var lastRows:List<String>?=null
+    private var lastStatus=""
+    private fun status(value:String){if(lastStatus!=value){lastStatus=value;Log.i("Y700Lyrics",value)}}
+    private fun read(c:MediaController):LyricTrack?{
+        val m=c.metadata?:return null
+        val title=m.getString(MediaMetadata.METADATA_KEY_TITLE)?:m.description.title?.toString()?:return null
+        val artist=m.getString(MediaMetadata.METADATA_KEY_ARTIST)?:m.description.subtitle?.toString()?:return null
+        if(title.isBlank()||artist.isBlank())return null
+        return LyricTrack(title,artist,m.getString(MediaMetadata.METADATA_KEY_ALBUM).orEmpty(),
+            m.getLong(MediaMetadata.METADATA_KEY_DURATION),m.getString(MediaMetadata.METADATA_KEY_MEDIA_ID).orEmpty())
+    }
+    fun update(controller:MediaController?,transparency:Int,musicVisible:Boolean,offset:Int){
+        if(closed)return
+        val state=controller?.playbackState
+        if(controller==null||state?.state!=PlaybackState.STATE_PLAYING){hide();return}
+        val current=read(controller)?:run{hide();return}
+        if(track!=current){
+            invalidateRequest();track=current;lines=emptyList();nextFetch=0
+            status("track changed duration_ms="+current.duration)
+            hideWindow()
+            val cached=cache[current]
+            if(cached!=null&&cached.expires>SystemClock.elapsedRealtime()){
+                lines=cached.lines;nextFetch=cached.expires
+            }
+        }
+        if(lines.isEmpty()&&!pending&&SystemClock.elapsedRealtime()>=nextFetch){
+            pending=true
+            status("lookup started")
+            val id=generation
+            worker.execute{
+                val result=runCatching{lookup(current,id)}
+                main.post{
+                    if(closed||generation!=id||track!=current)return@post
+                    pending=false;request=null
+                    lines=result.getOrDefault(emptyList())
+                    status(if(lines.isNotEmpty())"lookup matched lines="+lines.size else if(result.isSuccess)"lookup no matching synced lyrics" else "lookup error="+result.exceptionOrNull()?.javaClass?.simpleName)
+                    nextFetch=SystemClock.elapsedRealtime()+when{
+                        lines.isNotEmpty()->3600000L
+                        result.isSuccess->900000L
+                        else->60000L
+                    }
+                    cache[current]=Cache(lines,nextFetch)
+                }
+            }
+        }
+        if(lines.isEmpty()){hideWindow();return}
+        val position=LyricLogic.position(state.position,state.lastPositionUpdateTime,SystemClock.elapsedRealtime(),state.playbackSpeed,current.duration)+offset
+        show(LyricLogic.window(lines,position),transparency,musicVisible)
+    }
+    @Volatile private var activeGeneration=0L
+    private fun fetch(uri:Uri,id:Long):String?{
+        if(activeGeneration!=id||closed)return null
+        val call=http.newCall(Request.Builder().url(uri.toString()).header("User-Agent","Y700 Slideshow/2.5.2 (personal synchronized lyrics display)").header("Accept","application/json").build())
+        // Cancellation is safe even if the previous call is already complete.
+        synchronized(this){
+            if(activeGeneration!=id||closed){call.cancel();return null}
+            request=call
+        }
+        return call.execute().use{r->
+            if(r.code==404)return@use null
+            if(!r.isSuccessful)error("LRCLIB HTTP "+r.code)
+            val body=r.body?:return@use null
+            val src=body.source()
+            if(src.request(2000001L))error("LRCLIB response too large")
+            src.readUtf8()
+        }
+    }
+    private fun lookup(t:LyricTrack,id:Long):List<LyricLine>{
+        val pairs=LyricLogic.searchPairs(t)
+        val end=SystemClock.elapsedRealtime()+18000L
+        fun active()=activeGeneration==id&&!closed&&SystemClock.elapsedRealtime()<end
+        fun lines(o:JSONObject):List<LyricLine>{
+            if(!LyricLogic.matches(t,o.optString("trackName"),o.optString("artistName"),o.optDouble("duration",0.0)))return emptyList()
+            return LyricLogic.parse(o.optString("syncedLyrics","")).takeIf{it.size>=2}?:emptyList()
+        }
+        fun best(a:JSONArray):List<LyricLine>{
+            val candidates=(0 until minOf(a.length(),100)).mapNotNull{i->a.optJSONObject(i)}
+                .filter{LyricLogic.matches(t,it.optString("trackName"),it.optString("artistName"),it.optDouble("duration",0.0))}
+                .sortedBy{if(t.duration>0)kotlin.math.abs(it.optDouble("duration",0.0)*1000-t.duration) else 0.0}
+            for(o in candidates){val l=lines(o);if(l.isNotEmpty())return l}
+            return emptyList()
+        }
+        if(pairs.isEmpty())return emptyList()
+        val first=pairs.first()
+        val u=Uri.parse("https://lrclib.net/api/get").buildUpon()
+            .appendQueryParameter("track_name",first.first).appendQueryParameter("artist_name",first.second)
+            .appendQueryParameter("album_name",t.album)
+        if(t.duration>0)u.appendQueryParameter("duration",kotlin.math.round(t.duration/1000.0).toLong().toString())
+        val exact=fetch(u.build(),id)?.let{JSONObject(it)}
+        if(exact!=null){val l=lines(exact);if(l.isNotEmpty())return l}
+        for((title,artist) in pairs){
+            if(!active())return emptyList()
+            val search=Uri.parse("https://lrclib.net/api/search").buildUpon().appendQueryParameter("track_name",title).appendQueryParameter("artist_name",artist).build()
+            val a=fetch(search,id)?.let{JSONArray(it)}?:continue
+            val l=best(a);if(l.isNotEmpty())return l
+        }
+        if(active()){
+            val q=Uri.parse("https://lrclib.net/api/search").buildUpon().appendQueryParameter("q",first.first+" "+first.second).build()
+            val a=fetch(q,id)?.let{JSONArray(it)}
+            if(a!=null)return best(a)
+        }
+        return emptyList()
+    }
+    private fun show(rows:List<String>,transparency:Int,musicVisible:Boolean){
+        val metrics=context.resources.displayMetrics
+        val bounds=if(Build.VERSION.SDK_INT>=30)wm.currentWindowMetrics.bounds else null
+        val rail=FotooLayout.rail(bounds?.width()?:metrics.widthPixels,bounds?.height()?:metrics.heightPixels,musicVisible)
+        if(rail.lyricsHeight<=0){hideWindow();return}
+        val old=view?.layoutParams as? WindowManager.LayoutParams
+        if(old!=null&&(old.width!=rail.width||old.height!=rail.lyricsHeight||old.x!=rail.left||old.y!=rail.lyricsTop))hideWindow()
+        val v=view?:LyricView(context).also{
+            val lp=FrameInfoOverlay.overlayParams(rail.width,rail.lyricsHeight).apply{
+                gravity=Gravity.TOP or Gravity.LEFT;x=rail.left;y=rail.lyricsTop
+                setTitle("Slideshow Lyrics Five Slots")
+            }
+            FrameInfoOverlay.prepareImmersive(it)
+            try{wm.addView(it,lp);view=it;status("overlay attached")}catch(e:Exception){status("overlay attach failed="+e.javaClass.simpleName);return}
+            FrameInfoOverlay.reassertImmersive(it)
+        }
+        // LyricLogic returns two leading lines, the current line, then two following lines.
+        val visible=List(FotooLayout.LYRIC_SLOTS){ rows.getOrNull(it).orEmpty() }
+        status("overlay visible: lyric slots="+visible.size+" populated="+visible.count{it.isNotBlank()})
+        if(lastRows!=visible||v.transparency!=transparency){lastRows=visible;v.rows=visible;v.transparency=transparency;v.invalidate()}
+    }
+    private fun hideWindow(){val v=view;view=null;lastRows=null;if(v!=null)try{wm.removeViewImmediate(v)}catch(_:Exception){}}
+    private fun invalidateRequest(){
+        generation++;activeGeneration=generation;pending=false
+        synchronized(this){request?.cancel();request=null}
+    }
+    fun hide(){
+        hideWindow()
+        if(pending){invalidateRequest();nextFetch=0L}
+    }
+    fun close(){
+        closed=true;invalidateRequest();hideWindow();main.removeCallbacksAndMessages(null)
+        worker.shutdownNow();http.dispatcher.cancelAll();http.connectionPool.evictAll();http.dispatcher.executorService.shutdown()
+    }
+}
+private class LyricView(c:Context):View(c){
+    var rows=List(FotooLayout.LYRIC_SLOTS){""}
+    var transparency=84
+    private val p=TextPaint(Paint.ANTI_ALIAS_FLAG)
+
+    /** Fit width and vertical space together; allow a second line before truncation is necessary. */
+    private fun fitted(value:String, availableWidth:Int, availableHeight:Int, preferred:Float, color:Int, bold:Boolean):StaticLayout {
+        val text=value.trim().replace(Regex("[\\r\\n\\t]+")," ").take(400)
+        val paint=TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            this.color=color
+            typeface=Typeface.create("sans-serif",if(bold)Typeface.BOLD else Typeface.NORMAL)
+            setShadowLayer(2f,0f,1f,Color.BLACK)
+        }
+        fun layout(size:Float,maxLines:Int, ellipsize:Boolean):StaticLayout {
+            paint.textSize=size
+            val b=StaticLayout.Builder.obtain(text,0,text.length,paint,availableWidth)
+                .setAlignment(Layout.Alignment.ALIGN_CENTER)
+                .setIncludePad(false)
+                .setMaxLines(maxLines)
+                .setBreakStrategy(android.text.Layout.BREAK_STRATEGY_SIMPLE)
+            if(ellipsize)b.setEllipsize(TextUtils.TruncateAt.END)
+            return b.build()
+        }
+        // Typical lines stay single-line. Shrink long lines or fit them on two local lines.
+        val high=preferred.coerceAtLeast(1f)
+        val minimum=(high*0.48f).coerceAtLeast(1f)
+        var lo=minimum
+        var hi=high
+        repeat(8) {
+            val size=(lo+hi)/2f
+            val probe=layout(size,3,false)
+            if(probe.lineCount<=2&&probe.height<=availableHeight&&
+                (probe.lineCount==0||probe.getLineEnd(probe.lineCount-1)>=text.length))lo=size else hi=size
+        }
+        val probe=layout(lo,3,false)
+        if(probe.lineCount<=2&&probe.height<=availableHeight&&
+            (probe.lineCount==0||probe.getLineEnd(probe.lineCount-1)>=text.length))return probe
+        val oneSize=minOf(lo,availableHeight*0.64f).coerceAtLeast(1f)
+        return layout(oneSize,1,true)
+    }
+
+    override fun onDraw(canvas:Canvas){
+        val unit=width/384f
+        p.color=Color.argb(FrameInfoOverlay.cardAlpha(transparency),15,22,31)
+        canvas.drawRoundRect(0f,0f,width.toFloat(),height.toFloat(),22*unit,22*unit,p)
+        val x=(18*unit).toInt().coerceAtLeast(1)
+        val vpad=(11*unit).toInt().coerceAtLeast(1)
+        val available=(width-2*x).coerceAtLeast(1)
+        val usable=(height-2*vpad).coerceAtLeast(1)
+        val weights=FotooLayout.lyricSlotWeights
+        var y=vpad.toFloat()
+        rows.take(FotooLayout.LYRIC_SLOTS).forEachIndexed{i,s->
+            val current=i==FotooLayout.CURRENT_LYRIC_SLOT
+            val slot=usable*weights[i]
+            if(s.isNotBlank()){
+                val color=if(current)Color.WHITE else Color.rgb(185,198,212)
+                val line=fitted(s,available,(slot-4*unit).toInt().coerceAtLeast(1),(if(current)34f else 24f)*unit,color,current)
+                canvas.save()
+                canvas.clipRect(x.toFloat(),y,(x+available).toFloat(),y+slot)
+                canvas.translate(x.toFloat(),y+(slot-line.height)/2f)
+                line.draw(canvas)
+                canvas.restore()
+            }
+            y+=slot
+        }
+    }
+}
