@@ -1,0 +1,123 @@
+name: Sign first verified Y700 build without recompiling
+on:
+  push:
+    branches: [release-first-verified-y700-20261218]
+    paths: ['.publish-first-verified-build']
+permissions:
+  actions: read
+  contents: write
+concurrency:
+  group: y700-first-verified-signing
+  cancel-in-progress: false
+jobs:
+  sign:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    env:
+      SOURCE_COMMIT: 0f74b538feda17e45bd20096aa5ab883061e1987
+      SOURCE_RUN: '50297638606'
+    steps:
+      - name: Check exact successful public source build before accessing signing secrets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          state=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN" --jq '[.head_sha,.status,.conclusion,.name]|join("|")')
+          test "$state" = "$SOURCE_COMMIT|completed|success|Build Y700 and HA Voice APKs"
+      - uses: actions/download-artifact@v4
+        with:
+          name: unsigned-y700-apks
+          path: unsigned
+          github-token: ${{ github.token }}
+          run-id: 50297638606
+      - name: Restore existing signing identity from repository secrets
+        env:
+          Y700_SIGNING_PASSWORD: ${{ secrets.Y700_SIGNING_PASSWORD }}
+          Y700_SIGNING_KEYSTORE_BASE64: ${{ secrets.Y700_SIGNING_KEYSTORE_BASE64 }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          test "${#Y700_SIGNING_PASSWORD}" -ge 40
+          test -n "$Y700_SIGNING_KEYSTORE_BASE64"
+          printf '%s' "$Y700_SIGNING_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/y700-signing.p12"
+          test -s "$RUNNER_TEMP/y700-signing.p12"
+          printf '%s\n' '5a65d5e44d55932b3ac6b7827c9546dd71abe47ca090b10a8a3a468ec5a1bcda' > "$RUNNER_TEMP/expected-cert"
+          keytool -exportcert -alias y700 -keystore "$RUNNER_TEMP/y700-signing.p12" -storepass:env Y700_SIGNING_PASSWORD | sha256sum | cut -d' ' -f1 > "$RUNNER_TEMP/actual-cert"
+          cmp "$RUNNER_TEMP/expected-cert" "$RUNNER_TEMP/actual-cert"
+          echo "Existing APK signing certificate verified"
+      - name: Sign APKs with existing identity and verify package metadata
+        env:
+          Y700_SIGNING_PASSWORD: ${{ secrets.Y700_SIGNING_PASSWORD }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          AAPT="$ANDROID_HOME/build-tools/35.0.0/aapt"
+          TOOL="$ANDROID_HOME/build-tools/35.0.0/apksigner"
+          EXPECTED=$(cat "$RUNNER_TEMP/expected-cert")
+          version_for() {
+            local file="$1" package="$2" line version
+            line=$("$AAPT" dump badging "$file" | sed -n '1p')
+            [[ "$line" == "package: name='$package'"* ]]
+            version=$(printf '%s\n' "$line" | sed -n "s/.*versionName='\([0-9.]*\)'.*/\1/p")
+            [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+            printf '%s' "$version"
+          }
+          sign_apk() {
+            local source="$1" dest="$2"
+            "$TOOL" sign --ks "$RUNNER_TEMP/y700-signing.p12" --ks-key-alias y700 --ks-pass env:Y700_SIGNING_PASSWORD --key-pass env:Y700_SIGNING_PASSWORD --out "$dest" "$source"
+            "$TOOL" verify --verbose --print-certs "$dest" > "$RUNNER_TEMP/apk-verification"
+            grep -F "certificate SHA-256 digest: $EXPECTED" "$RUNNER_TEMP/apk-verification"
+          }
+          phone_version=$(version_for unsigned/ha-voice.apk local.y700.havoice)
+          phone="out/HA-Voice-$phone_version.apk"
+          sign_apk unsigned/ha-voice.apk "$phone"
+          "$AAPT" dump badging "$phone" > "$RUNNER_TEMP/ha-badging"
+          grep -E "launchable-activity:.*HaVoiceActivity" "$RUNNER_TEMP/ha-badging"
+          "$AAPT" dump xmltree "$phone" AndroidManifest.xml > "$RUNNER_TEMP/ha-manifest"
+          "$AAPT" dump resources "$phone" > "$RUNNER_TEMP/ha-resources"
+          ICON_ID=$(sed -nE 's/.*(0x[0-9a-f]+).*mipmap\/ic_ha_voice:.*/\1/p' "$RUNNER_TEMP/ha-resources" | head -1)
+          if [ -z "$ICON_ID" ]; then
+            ICON_ID=$(grep -m1 'mipmap/ic_ha_voice' "$RUNNER_TEMP/ha-resources" | grep -oE '0x[0-9a-f]+' | head -1)
+          fi
+          test -n "$ICON_ID"
+          grep -i 'android:icon' "$RUNNER_TEMP/ha-manifest" | grep -iF "@$ICON_ID"
+          grep -F "HaVoiceInteractionService" "$RUNNER_TEMP/ha-manifest"
+          grep -F "HaFallbackAssistActivity" "$RUNNER_TEMP/ha-manifest"
+          grep -F "android.intent.action.ASSIST" "$RUNNER_TEMP/ha-manifest"
+          grep -F "android.service.voice.VoiceInteractionService" "$RUNNER_TEMP/ha-manifest"
+          grep -F "android.permission.BIND_VOICE_INTERACTION" "$RUNNER_TEMP/ha-manifest"
+          unzip -Z1 "$phone" > "$RUNNER_TEMP/ha-entries"
+          ! grep -Ei 'permission.*(CAMERA|USAGE_STATS|SYSTEM_ALERT_WINDOW)' "$RUNNER_TEMP/ha-badging"
+          ! grep -E '^assets/|^lib/' "$RUNNER_TEMP/ha-entries"
+          printf '%s\n' "$phone_version" > "$RUNNER_TEMP/phone-version"
+          full_version=$(version_for unsigned/slideshow.apk local.y700.googlevoice)
+          sign_apk unsigned/slideshow.apk "out/Y700-GoogleVoice-$full_version.apk"
+          printf '%s\n' "$full_version" > "$RUNNER_TEMP/full-version"
+          (cd out && sha256sum *.apk > SHA256SUMS)
+          cp "$RUNNER_TEMP/expected-cert" out/SIGNING-CERT-SHA256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: signed-y700-apks
+          path: out/*
+          retention-days: 7
+      - name: Publish versioned signed releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          phone_version=$(cat "$RUNNER_TEMP/phone-version")
+          if ! gh release view "ha-voice-v$phone_version" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            (cd out && sha256sum "HA-Voice-$phone_version.apk" > PHONE-SHA256SUMS)
+            gh release create "ha-voice-v$phone_version" "out/HA-Voice-$phone_version.apk" out/PHONE-SHA256SUMS out/SIGNING-CERT-SHA256 --repo "$GITHUB_REPOSITORY" --target "$SOURCE_COMMIT" --title "HA Voice $phone_version" --notes "Phone-only HA Voice; existing signing identity verified."
+          fi
+          full_version=$(cat "$RUNNER_TEMP/full-version")
+          if ! gh release view "google-v$full_version" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create "google-v$full_version" out/Y700-GoogleVoice-*.apk out/HA-Voice-*.apk out/SHA256SUMS out/SIGNING-CERT-SHA256 --repo "$GITHUB_REPOSITORY" --target "$SOURCE_COMMIT" --title "Y700 Voice $full_version" --notes "Y700 Slideshow and HA Voice; existing signing identity verified."
+          fi
+      - name: Remove temporary signing material
+        if: always()
+        run: rm -f "$RUNNER_TEMP/y700-signing.p12"
