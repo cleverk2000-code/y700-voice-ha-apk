@@ -34,8 +34,8 @@ class FotooDateService : AccessibilityService() {
         internal fun lyricOverlayContext():FotooDateService?=active
         /** A real focused application window can outlive a missing/stale UsageEvents transition. */
         internal fun focusedAppPackage():String?=active?.findFocusedApp()
-        internal fun nativeLyricBounds(screenWidth:Int,screenHeight:Int):FotooLayout.Box?=
-            active?.findNativeLyrics(screenWidth,screenHeight)
+        internal fun nativeLyricBounds(screenWidth:Int,screenHeight:Int,allowWide:Boolean=false):FotooLayout.Box?=
+            active?.findNativeLyrics(screenWidth,screenHeight,allowWide)
         /** Explicit motion night schedule only; do not attempt an unsecured/keyguard bypass. */
         internal fun requestNightScreenOff():Boolean {
             if(Build.VERSION.SDK_INT<28)return false
@@ -79,7 +79,7 @@ class FotooDateService : AccessibilityService() {
                 ?.let(::windowPackage)
         }.getOrNull()
     }
-    private fun findNativeLyrics(screenWidth:Int,screenHeight:Int):FotooLayout.Box? {
+    private fun findNativeLyrics(screenWidth:Int,screenHeight:Int,allowWide:Boolean):FotooLayout.Box? {
         if(active!==this||screenWidth<=0||screenHeight<=0)return null
         return runCatching {
             // Only consider small, visible Melon interactive windows during LRC drawing in Fotoo.
@@ -87,8 +87,12 @@ class FotooDateService : AccessibilityService() {
             windows.asSequence().filter{it.type==AccessibilityWindowInfo.TYPE_SYSTEM||it.type==AccessibilityWindowInfo.TYPE_APPLICATION}
                 .mapNotNull { window ->
                     val r=Rect().also{window.getBoundsInScreen(it)}
-                    val box=FotooLayout.nativeLyricBox(screenWidth,screenHeight,
-                        FotooLayout.Box(r.left,r.top,r.right,r.bottom))?:return@mapNotNull null
+                    val native=FotooLayout.Box(r.left,r.top,r.right,r.bottom)
+                    val box=FotooLayout.nativeLyricBox(screenWidth,screenHeight,native)?:
+                        native.takeIf{allowWide&&it.width in (screenWidth*3/4)..screenWidth&&
+                            it.height in (screenHeight/12)..(screenHeight*2/5)&&
+                            it.left>=0&&it.top>=0&&it.right<=screenWidth&&it.bottom<=screenHeight}
+                        ?:return@mapNotNull null
                     if(window.isFocused&&window.type==AccessibilityWindowInfo.TYPE_APPLICATION)return@mapNotNull null
                     val explicitTitle=window.title?.toString().orEmpty().let {
                         it.startsWith(MelonController.PACKAGE+"/")&&

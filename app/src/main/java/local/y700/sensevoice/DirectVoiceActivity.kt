@@ -390,7 +390,7 @@ class DirectVoiceActivity:Activity(){
         val lyricModes=listOf(LyricLogic.HYBRID,LyricLogic.EXTERNAL,LyricLogic.NATIVE)
         target.addView(Spinner(this).apply{
             adapter=ArrayAdapter(this@DirectVoiceActivity,android.R.layout.simple_spinner_dropdown_item,
-                listOf("자동 · LRCLIB 5줄 우선 / 멜론 대체","LRCLIB 외부 서버 · 5줄","멜론 자체 플로팅 가사"))
+                listOf("자동 · LRCLIB 우선 / 없으면 멜론 가사 열기","LRCLIB 외부 서버 · 5줄","멜론 자체 플로팅 가사"))
             setSelection(lyricModes.indexOf(LyricLogic.mode(p)).coerceAtLeast(0))
             onItemSelectedListener=object:android.widget.AdapterView.OnItemSelectedListener{
                 override fun onItemSelected(parent:android.widget.AdapterView<*>?,view:android.view.View?,position:Int,id:Long){

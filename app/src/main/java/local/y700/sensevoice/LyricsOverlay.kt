@@ -31,6 +31,7 @@ internal class LyricsOverlay(private val context:Context){
         override fun removeEldestEntry(eldest:MutableMap.MutableEntry<LyricTrack,Cache>?)=size>12
     }
     private var track:LyricTrack?=null
+    private var nativeAttempted=false
     private var lines=emptyList<LyricLine>()
     private var view:LyricView?=null
     private var viewManager:WindowManager?=null
@@ -60,7 +61,7 @@ internal class LyricsOverlay(private val context:Context){
         if(controller==null||state?.state!=PlaybackState.STATE_PLAYING){hide();return}
         val current=read(controller)?:run{hide();return}
         if(track!=current){
-            invalidateRequest();track=current;lines=emptyList();nextFetch=0
+            invalidateRequest();track=current;lines=emptyList();nextFetch=0;nativeAttempted=false
             lookupState=LyricLogic.LookupState.WAITING
             status("track changed duration_ms="+current.duration)
             hideWindow()
@@ -100,8 +101,13 @@ internal class LyricsOverlay(private val context:Context){
                 val box=if(Build.VERSION.SDK_INT>=30)wm.currentWindowMetrics.bounds else null
                 val metrics=context.resources.displayMetrics
                 val native=FotooDateService.nativeLyricBounds(box?.width()?:metrics.widthPixels,
-                    box?.height()?:metrics.heightPixels)
-                geometryLog(LyricLogic.nativeStatus(lookupState,native!=null))
+                    box?.height()?:metrics.heightPixels,allowWide=true)!=null
+                geometryLog(LyricLogic.nativeStatus(lookupState,native))
+                if(MelonLyricFallback.shouldOpen(lookupState,native,nativeAttempted,FrameService.voiceActive())){
+                    // Do not repeatedly steal focus if the user returns to Fotoo on the same song.
+                    nativeAttempted=true
+                    geometryLog("Melon native fallback launch accepted="+MelonLyricFallback.open(context))
+                }
             }
             return
         }
