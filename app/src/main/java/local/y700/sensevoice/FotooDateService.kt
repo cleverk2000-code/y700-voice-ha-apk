@@ -15,11 +15,12 @@ import android.os.SystemClock
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import java.util.function.Consumer
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.roundToInt
 
 internal data class FotooCaption(val label: String, val anchor: Rect, val dateSizePx: Float)
 
-/** Read only Fotoo's visible taken-time view. Never log, retain on disk, or transmit the UI text. */
+/** Read Fotoo's visible taken-time view and handle only a pending user's Melon play confirmation. */
 class FotooDateService : AccessibilityService() {
     companion object {
         internal const val SHOW_KEY = "frame_photo_location_show"
@@ -36,6 +37,15 @@ class FotooDateService : AccessibilityService() {
         internal fun focusedAppPackage():String?=active?.findFocusedApp()
         internal fun nativeLyricBounds(screenWidth:Int,screenHeight:Int):FotooLayout.Box?=
             active?.findNativeLyrics(screenWidth,screenHeight)
+        internal fun checkMelonPlaybackPrompt(expires:Long,accepted:AtomicBoolean,stillPending:()->Boolean) {
+            val s=active?:return
+            s.main.post {
+                if(active===s&&!accepted.get()&&SystemClock.elapsedRealtime()<expires&&stillPending()&&
+                    runCatching{s.confirmMelonPlaybackPrompt(stillPending)}.getOrDefault(false)){
+                    accepted.set(true)
+                }
+            }
+        }
         /** Explicit motion night schedule only; do not attempt an unsecured/keyguard bypass. */
         internal fun requestNightScreenOff():Boolean {
             if(Build.VERSION.SDK_INT<28)return false
@@ -78,6 +88,57 @@ class FotooDateService : AccessibilityService() {
             windows.firstOrNull{it.type==AccessibilityWindowInfo.TYPE_APPLICATION&&it.isFocused}
                 ?.let(::windowPackage)
         }.getOrNull()
+    }
+    @Suppress("DEPRECATION")
+    private fun confirmMelonPlaybackPrompt(stillPending:()->Boolean):Boolean {
+        val keyguard=getSystemService(android.app.KeyguardManager::class.java)
+        if(keyguard.isKeyguardLocked)return false
+        val root=rootInActiveWindow?:return false
+        val matches=mutableListOf<AccessibilityNodeInfo>()
+        fun exact(node:AccessibilityNodeInfo,word:String)=
+            node.isVisibleToUser && node.windowId==root.windowId &&
+                node.packageName?.toString()==MelonColdStart.PLAYER_PACKAGE &&
+                (node.text?.toString()?.trim()==word||node.contentDescription?.toString()?.trim()==word)
+        fun find(word:String):AccessibilityNodeInfo? {
+            val nodes=root.findAccessibilityNodeInfosByText(word).orEmpty()
+            matches+=nodes
+            return nodes.filter{exact(it,word)}.singleOrNull()
+        }
+        fun bounds(node:AccessibilityNodeInfo)=Rect().also(node::getBoundsInScreen)
+        fun label(node:AccessibilityNodeInfo,word:String)=
+            if(node.text?.toString()?.trim()==word)word else node.contentDescription?.toString()
+        try {
+            val pkg=root.packageName?.toString()
+            if(pkg!=MelonColdStart.PLAYER_PACKAGE)return false
+            val title=find(MelonColdStart.PROMPT_TITLE)?:return false
+            val body=find(MelonColdStart.PROMPT_TEXT)?:return false
+            val cancel=find(MelonColdStart.PROMPT_CANCEL)?:return false
+            val confirm=find(MelonColdStart.PROMPT_CONFIRM)?:return false
+            if(!MelonColdStart.playbackConfirmation(pkg,label(title,MelonColdStart.PROMPT_TITLE),
+                    label(body,MelonColdStart.PROMPT_TEXT),label(cancel,MelonColdStart.PROMPT_CANCEL),
+                    label(confirm,MelonColdStart.PROMPT_CONFIRM)))return false
+            val header=bounds(title)
+            val message=bounds(body)
+            val left=bounds(cancel)
+            val right=bounds(confirm)
+            if(header.isEmpty||message.isEmpty||left.isEmpty||right.isEmpty||
+                header.centerY()>=message.centerY()||message.centerY()>=minOf(left.centerY(),right.centerY())||
+                left.centerX()>=right.centerX()||!confirm.isEnabled||!cancel.isEnabled)return false
+            if(!stillPending())return false
+            if(confirm.isClickable)return confirm.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+            val parent=confirm.parent?:return false
+            return try {
+                val box=bounds(parent)
+                parent.windowId==root.windowId && parent.packageName?.toString()==pkg &&
+                    parent.isEnabled&&parent.isVisibleToUser&&parent.isClickable&&
+                    box.contains(right.centerX(),right.centerY())&&!box.contains(left.centerX(),left.centerY())&&
+                    !box.contains(message.centerX(),message.centerY())&&stillPending()&&
+                    parent.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+            } finally { parent.recycle() }
+        } finally {
+            matches.forEach{it.recycle()}
+            root.recycle()
+        }
     }
     private fun findNativeLyrics(screenWidth:Int,screenHeight:Int):FotooLayout.Box? {
         if(active!==this||screenWidth<=0||screenHeight<=0)return null

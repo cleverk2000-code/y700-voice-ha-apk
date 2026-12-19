@@ -15,6 +15,21 @@ class MelonColdStartTest {
         assertFalse(MelonColdStart.shouldRestoreFrame(false,true))
         assertFalse(MelonColdStart.shouldRestoreFrame(true,false))
     }
+    @Test fun onlyTrustsExactFirstPartyPlaybackConfirmation(){
+        fun ok(pkg:String?="com.iloen.melon",title:String?="안내",
+               msg:String?="곡을 재생하시겠습니까?",cancel:String?="취소",confirm:String?="확인")=
+            MelonColdStart.playbackConfirmation(pkg,title,msg,cancel,confirm)
+        assertTrue(ok())
+        assertTrue(ok(msg=" 곡을 재생하시겠습니까? "))
+        assertFalse(ok(pkg="com.android.settings"))
+        assertFalse(ok(pkg="com.iloen.melon.test"))
+        assertFalse(ok(msg="이용권을 결제하시겠습니까?"))
+        assertFalse(ok(msg="로그인 하시겠습니까?"))
+        assertFalse(ok(msg="곡을 재생하시겠습니까?\n약관에 동의합니다."))
+        assertFalse(ok(confirm="구매"))
+        assertFalse(ok(cancel=null))
+        assertFalse(ok(title="권한 안내"))
+    }
     @Test fun waitsForConfirmedMatchingPlayingSessionAndAdvancingPosition(){
         val proof=MelonColdStart.Proof()
         assertFalse(proof.observe("one",true,0,1f,1000,1000,1000))

@@ -269,17 +269,31 @@ internal class MelonController(private val c:Context){
         }
         val track=ThemeTrack(song.id,song.title,song.artist)
         val proof=MelonColdStart.Proof()
-        val played=waitFor(alive,timeout.coerceIn(1000L,8000L)){
-            val now=SystemClock.elapsedRealtime()
-            val active=session(c)
-            val state=MelonBackground.snapshot(active)
-            proof.observe(active?.sessionToken,MelonBackground.matches(track,active)&&
-                state.state==PlaybackState.STATE_PLAYING, state.position,state.speed,state.updated,startedAt,now)
-        }
+        val accepted=java.util.concurrent.atomic.AtomicBoolean(false)
+        val pending=java.util.concurrent.atomic.AtomicBoolean(true)
+        val budget=timeout.coerceIn(8500L,11000L)
+        val expires=startedAt+budget
+        var nextPromptCheck=startedAt+350L
+        val played=try {
+            waitFor(alive,budget){
+                val now=SystemClock.elapsedRealtime()
+                val active=session(c)
+                val state=MelonBackground.snapshot(active)
+                val matched=MelonBackground.matches(track,active)&&state.state==PlaybackState.STATE_PLAYING
+                if(!accepted.get()&&state.state!=PlaybackState.STATE_PLAYING&&now>=nextPromptCheck&&now<expires){
+                    nextPromptCheck=now+320L
+                    FotooDateService.checkMelonPlaybackPrompt(minOf(now+300L,expires),accepted){
+                        pending.get()&&alive()
+                    }
+                }
+                proof.observe(active?.sessionToken,matched,state.position,state.speed,state.updated,startedAt,now)
+            }
+        } finally { pending.set(false) }
+        if(accepted.get())android.util.Log.i(MelonBackground.TAG,"COLD_START playback_prompt_confirmed")
         if(!alive())return MusicReply("취소했습니다.",false)
         if(!played){
             android.util.Log.i(MelonBackground.TAG,"COLD_START not_verified")
-            // Leave any legitimate confirmation/login prompt to the listener; no simulated input.
+            // Never confirm a different dialog, login, payment, permission or consent.
             return MusicReply("멜론을 열었지만 요청한 곡의 재생을 확인하지 못했습니다. 멜론 화면을 확인해 주세요.",false)
         }
         android.util.Log.i(MelonBackground.TAG,"COLD_START playback_verified")
