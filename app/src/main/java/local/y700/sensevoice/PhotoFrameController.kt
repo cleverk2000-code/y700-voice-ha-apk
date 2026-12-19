@@ -115,6 +115,7 @@ internal class PhotoFrameController(private val context:Context){
             }
         }
     }
+    internal fun requestFrameForProbe(){main.post{if(!closed&&enabled(context)&&power.isInteractive&&!keyguard.isKeyguardLocked)open(prefs(context).getString("frame_package",DEFAULT_FRAME)?:DEFAULT_FRAME)}}
     private fun isHa(pkg:String?)=pkg==HA||pkg==HA_MINIMAL
     private fun open(pkg:String):Boolean=try{
         if(!Settings.canDrawOverlays(context))false

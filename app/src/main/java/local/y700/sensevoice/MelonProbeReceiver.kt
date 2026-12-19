@@ -16,6 +16,21 @@ class MelonProbeReceiver:BroadcastReceiver(){
     override fun onReceive(context:Context,intent:Intent){
         if(intent.action!="local.y700.googlevoice.MELON_MEDIA_PROBE")return
         val method=intent.getStringExtra("method")?:return
+        if(method=="frame_status"){
+            val p=prefs(context);val c=MelonController.session(context);val playback=c?.playbackState?.state?:-1
+            Log.i("Y700LyricProbe","frame_running="+FrameService.running+" frame_enabled="+PhotoFrameController.enabled(context)+" voice_active="+FrameService.voiceActive()+" mode="+LyricLogic.mode(p)+" show="+p.getBoolean(LyricLogic.SHOW,true)+" accessibility="+(FotooDateService.lyricOverlayContext()!=null)+" session="+(c!=null)+" playback="+playback)
+            return
+        }
+        if(method=="frame_open"){
+            Log.i("Y700LyricProbe","frame_open_requested="+FrameService.frameForProbe())
+            return
+        }
+        if(method=="play_current"){
+            val session=MelonController.session(context)
+            runCatching{session?.transportControls?.play()}
+            Log.i("Y700LyricProbe","play_current_session="+(session!=null))
+            return
+        }
         val title=intent.getStringExtra("title").orEmpty()
         val artist=intent.getStringExtra("artist").orEmpty()
         val phrase=intent.getStringExtra("phrase").orEmpty()

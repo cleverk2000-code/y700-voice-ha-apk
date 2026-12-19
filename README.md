@@ -1,7 +1,7 @@
 # Y700 Voice & HA APK
 
 Two Android APKs built from this repository:
-- **Y700 Slideshow / Google Voice** (package `local.y700.googlevoice`, current 2.7.11): Fotoo overlay, Google SpeechRecognizer, local Okay Nabu wake detection, HA Assist, sequential device control, Melon and YouTube control, lyrics and weather.
+- **Y700 Slideshow / Google Voice** (package `local.y700.googlevoice`, current 2.7.13): Fotoo overlay, Google SpeechRecognizer, local Okay Nabu wake detection, HA Assist, sequential device control, Melon and YouTube control, lyrics and weather. Hybrid lyric mode uses synchronized LRCLIB lyrics first and leaves Melon floating lyric permissions untouched.
 - **HA Voice** (package `local.y700.havoice`, current 1.0.2): phone-only voice assistant, area and entity control, without slideshow/media features.
 
 Configure the Home Assistant HTTPS URL and access token on each device. Existing saved settings remain on-device. No personal hostname, token, GPS history, or family-specific room defaults are included in source or APK. HA room names and aliases are read from the exposed HA registry. Google SpeechRecognizer may send audio to Google; only the final transcript is sent to the configured HA endpoint.

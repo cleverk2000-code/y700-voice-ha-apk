@@ -16,6 +16,7 @@ class FrameService:Service(){
         @Volatile private var controller:PhotoFrameController?=null
         @Volatile private var inVoice=false
         internal fun voiceActive()=inVoice
+        @Synchronized internal fun frameForProbe():Boolean { val c=controller?:return false;c.requestFrameForProbe();return true }
         @Synchronized fun voiceBegin(){
             inVoice=true
             controller?.beginVoice()

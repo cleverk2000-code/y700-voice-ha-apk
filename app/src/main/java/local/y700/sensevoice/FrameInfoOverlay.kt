@@ -177,10 +177,10 @@ internal class FrameInfoOverlay(private val context:Context){
         val musicInfo=if(showMusic)MelonController.info(controller) else null
         music.update(musicInfo,alpha)
         val lyricOn=p.getBoolean(LyricLogic.SHOW,true)
-        val mode=p.getString(LyricLogic.MODE,LyricLogic.EXTERNAL)
+        val mode=LyricLogic.mode(p)
         val config="enabled=$enabled show=$lyricOn mode=$mode"
         if(config!=lyricConfig){lyricConfig=config;android.util.Log.i("Y700Lyrics",config)}
-        if(enabled&&lyricOn&&mode==LyricLogic.EXTERNAL)lyrics.update(controller,alpha,musicInfo!=null,p.getInt(LyricLogic.OFFSET,0))
+        if(enabled&&lyricOn&&LyricLogic.usesLrc(mode))lyrics.update(controller,alpha,musicInfo!=null,p.getInt(LyricLogic.OFFSET,0),mode==LyricLogic.HYBRID)
         else lyrics.hide()
         if(!weatherOn&&!calendarOn){hideBottom();return}
         if(weatherOn){

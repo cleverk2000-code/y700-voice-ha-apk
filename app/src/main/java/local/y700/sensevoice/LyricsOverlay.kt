@@ -31,6 +31,11 @@ internal class LyricsOverlay(private val context:Context){
     private var track:LyricTrack?=null
     private var lines=emptyList<LyricLine>()
     private var view:LyricView?=null
+    private var viewManager:WindowManager?=null
+    private var attachedHybrid=false
+    private var attachedTrusted=false
+    private var attachedBox:FotooLayout.Box?=null
+    private var geometryStatus=""
     @Volatile private var request:Call?=null
     private var generation=0L
     private var pending=false
@@ -47,7 +52,7 @@ internal class LyricsOverlay(private val context:Context){
         return LyricTrack(title,artist,m.getString(MediaMetadata.METADATA_KEY_ALBUM).orEmpty(),
             m.getLong(MediaMetadata.METADATA_KEY_DURATION),m.getString(MediaMetadata.METADATA_KEY_MEDIA_ID).orEmpty())
     }
-    fun update(controller:MediaController?,transparency:Int,musicVisible:Boolean,offset:Int){
+    fun update(controller:MediaController?,transparency:Int,musicVisible:Boolean,offset:Int,hybrid:Boolean=false){
         if(closed)return
         val state=controller?.playbackState
         if(controller==null||state?.state!=PlaybackState.STATE_PLAYING){hide();return}
@@ -81,9 +86,9 @@ internal class LyricsOverlay(private val context:Context){
                 }
             }
         }
-        if(lines.isEmpty()){hideWindow();return}
+        if(lines.isEmpty()){hideWindow();if(hybrid)geometryLog("native fallback active");return}
         val position=LyricLogic.position(state.position,state.lastPositionUpdateTime,SystemClock.elapsedRealtime(),state.playbackSpeed,current.duration)+offset
-        show(LyricLogic.window(lines,position),transparency,musicVisible)
+        show(LyricLogic.window(lines,position),transparency,musicVisible,hybrid)
     }
     @Volatile private var activeGeneration=0L
     private fun fetch(uri:Uri,id:Long):String?{
@@ -139,34 +144,62 @@ internal class LyricsOverlay(private val context:Context){
         }
         return emptyList()
     }
-    private fun show(rows:List<String>,transparency:Int,musicVisible:Boolean){
+    private fun geometryLog(value:String){
+        if(geometryStatus!=value){geometryStatus=value;Log.i("Y700LyricHybrid",value)}
+    }
+    private fun show(rows:List<String>,transparency:Int,musicVisible:Boolean,hybrid:Boolean){
         val metrics=context.resources.displayMetrics
         val bounds=if(Build.VERSION.SDK_INT>=30)wm.currentWindowMetrics.bounds else null
-        val rail=FotooLayout.rail(bounds?.width()?:metrics.widthPixels,bounds?.height()?:metrics.heightPixels,musicVisible)
+        val screenWidth=bounds?.width()?:metrics.widthPixels
+        val screenHeight=bounds?.height()?:metrics.heightPixels
+        val rail=FotooLayout.rail(screenWidth,screenHeight,musicVisible)
         if(rail.lyricsHeight<=0){hideWindow();return}
-        val old=view?.layoutParams as? WindowManager.LayoutParams
-        if(old!=null&&(old.width!=rail.width||old.height!=rail.lyricsHeight||old.x!=rail.left||old.y!=rail.lyricsTop))hideWindow()
-        val v=view?:LyricView(context).also{
-            val lp=FrameInfoOverlay.overlayParams(rail.width,rail.lyricsHeight).apply{
-                gravity=Gravity.TOP or Gravity.LEFT;x=rail.left;y=rail.lyricsTop
+        val service=if(hybrid)FotooDateService.lyricOverlayContext() else null
+        val native=if(service!=null)FotooDateService.nativeLyricBounds(screenWidth,screenHeight) else null
+        val box=FotooLayout.coverRail(screenWidth,screenHeight,rail,native)
+        val trusted=service!=null
+        if(view!=null&&(attachedBox!=box||attachedHybrid!=hybrid||attachedTrusted!=trusted))hideWindow()
+        fun attach(useTrusted:Boolean):LyricView?{
+            val owner=if(useTrusted)service?:return null else context
+            val manager=if(useTrusted)owner.getSystemService(WindowManager::class.java) else wm
+            val v=LyricView(owner)
+            v.coverOpaque=hybrid
+            val lp=FrameInfoOverlay.overlayParams(box.width,box.height).apply{
+                gravity=Gravity.TOP or Gravity.LEFT;x=box.left;y=box.top
+                if(useTrusted){
+                    type=WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
+                    // A trusted, non-touchable window can be completely opaque over Melon.
+                    alpha=1f
+                }
                 setTitle("Slideshow Lyrics Five Slots")
             }
-            FrameInfoOverlay.prepareImmersive(it)
-            try{wm.addView(it,lp);view=it;status("overlay attached")}catch(e:Exception){status("overlay attach failed="+e.javaClass.simpleName);return}
-            FrameInfoOverlay.reassertImmersive(it)
+            FrameInfoOverlay.prepareImmersive(v)
+            try{manager.addView(v,lp)}catch(e:Exception){
+                status("overlay attach failed="+e.javaClass.simpleName);return null
+            }
+            viewManager=manager;view=v;attachedBox=box;attachedHybrid=hybrid;attachedTrusted=useTrusted
+            FrameInfoOverlay.reassertImmersive(v)
+            status("overlay attached")
+            return v
         }
-        // LyricLogic returns two leading lines, the current line, then two following lines.
+        val v=view?:attach(trusted)?:return
+        if(hybrid)geometryLog("LRC priority trusted="+attachedTrusted+" native_window="+(native!=null)+" covers="+(native!=null&&box.contains(native)))
+        else geometryLog("external only")
         val visible=List(FotooLayout.LYRIC_SLOTS){ rows.getOrNull(it).orEmpty() }
         status("overlay visible: lyric slots="+visible.size+" populated="+visible.count{it.isNotBlank()})
         if(lastRows!=visible||v.transparency!=transparency){lastRows=visible;v.rows=visible;v.transparency=transparency;v.invalidate()}
     }
-    private fun hideWindow(){val v=view;view=null;lastRows=null;if(v!=null)try{wm.removeViewImmediate(v)}catch(_:Exception){}}
+    private fun hideWindow(){
+        val v=view;val manager=viewManager;view=null;viewManager=null;lastRows=null;attachedBox=null
+        if(v!=null)try{manager?.removeViewImmediate(v)}catch(_:Exception){}
+    }
     private fun invalidateRequest(){
         generation++;activeGeneration=generation;pending=false
         synchronized(this){request?.cancel();request=null}
     }
     fun hide(){
         hideWindow()
+        geometryLog("inactive")
         if(pending){invalidateRequest();nextFetch=0L}
     }
     fun close(){
@@ -177,6 +210,7 @@ internal class LyricsOverlay(private val context:Context){
 private class LyricView(c:Context):View(c){
     var rows=List(FotooLayout.LYRIC_SLOTS){""}
     var transparency=84
+    var coverOpaque=false
     private val p=TextPaint(Paint.ANTI_ALIAS_FLAG)
 
     /** Fit width and vertical space together; allow a second line before truncation is necessary. */
@@ -217,8 +251,11 @@ private class LyricView(c:Context):View(c){
 
     override fun onDraw(canvas:Canvas){
         val unit=width/384f
-        p.color=Color.argb(FrameInfoOverlay.cardAlpha(transparency),15,22,31)
-        canvas.drawRoundRect(0f,0f,width.toFloat(),height.toFloat(),22*unit,22*unit,p)
+        if(coverOpaque)canvas.drawColor(Color.rgb(15,22,31))
+        else {
+            p.color=Color.argb(FrameInfoOverlay.cardAlpha(transparency),15,22,31)
+            canvas.drawRoundRect(0f,0f,width.toFloat(),height.toFloat(),22*unit,22*unit,p)
+        }
         val x=(18*unit).toInt().coerceAtLeast(1)
         val vpad=(11*unit).toInt().coerceAtLeast(1)
         val available=(width-2*x).coerceAtLeast(1)

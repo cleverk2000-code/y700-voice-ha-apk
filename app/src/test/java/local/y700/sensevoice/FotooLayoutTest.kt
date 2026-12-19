@@ -39,6 +39,24 @@ class FotooLayoutTest {
         assertEquals(0, FotooLayout.rail(1600,470,true).lyricsHeight)
     }
 
+    @Test fun hybridCoverKeepsRailWhenNativeAlreadyFits() {
+        val rail=FotooLayout.rail(1600,1000,true)
+        val normal=FotooLayout.coverRail(1600,1000,rail,null)
+        val n=FotooLayout.Box(normal.left+10,normal.top+10,normal.right-10,normal.bottom-10)
+        assertEquals(normal,FotooLayout.coverRail(1600,1000,rail,n))
+    }
+    @Test fun movedNativeWindowIsFullyCoveredAndNeverExceedsDisplay() {
+        val r=FotooLayout.rail(2560,1600,true)
+        val n=FotooLayout.Box(4,5,500,330)
+        val mask=FotooLayout.coverRail(2560,1600,r,n)
+        assertTrue(mask.contains(n))
+        assertTrue(mask.width>=r.width&&mask.height>=r.lyricsHeight)
+        assertTrue(mask.left>=0&&mask.top>=0&&mask.right<=2560&&mask.bottom<=1600)
+    }
+    @Test fun doesNotMaskFullScreenMelonActivity() {
+        val r=FotooLayout.rail(1600,1000,true)
+        assertEquals(FotooLayout.coverRail(1600,1000,r,null),FotooLayout.coverRail(1600,1000,r,FotooLayout.Box(0,0,1600,1000)))
+    }
     @Test fun dateCaptionStaysJustAboveDateWithoutOverlappingIt() {
         assertEquals(24f, FotooLayout.placeSizePx(36f),0.001f)
         assertEquals(68,FotooLayout.placeTopPx(100,29,3))

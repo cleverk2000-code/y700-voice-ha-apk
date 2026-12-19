@@ -33,6 +33,28 @@ internal object FotooLayout {
             if (lyricsHeight >= px(90f).coerceAtLeast(1)) lyricsHeight else 0)
     }
 
+    /** In hybrid mode cover the native lyric window without changing its permission.
+     * Prefer the existing rail. If the user moved Melon's card, center the five-line
+     * card over it and clamp it to the screen. Ignore full-screen/activity bounds. */
+    data class Box(val left:Int,val top:Int,val right:Int,val bottom:Int) {
+        val width get()=right-left
+        val height get()=bottom-top
+        fun contains(b:Box)=left<=b.left&&top<=b.top&&right>=b.right&&bottom>=b.bottom
+    }
+    fun coverRail(screenWidth:Int,screenHeight:Int,rail:Rail,native:Box?):Box {
+        val standard=Box(rail.left,rail.lyricsTop,rail.left+rail.width,rail.lyricsTop+rail.lyricsHeight)
+        if(native==null||rail.lyricsHeight<=0||screenWidth<=0||screenHeight<=0)return standard
+        val n=Box(native.left.coerceIn(0,screenWidth),native.top.coerceIn(0,screenHeight),
+            native.right.coerceIn(0,screenWidth),native.bottom.coerceIn(0,screenHeight))
+        if(n.width<8||n.height<8||n.width>screenWidth*.75f||n.height>screenHeight*.65f)return standard
+        if(standard.contains(n))return standard
+        val width=maxOf(standard.width,n.width).coerceAtMost(screenWidth)
+        val height=maxOf(standard.height,n.height).coerceAtMost(screenHeight)
+        val left=((n.left+n.right-width)/2).coerceIn(0,screenWidth-width)
+        val top=((n.top+n.bottom-height)/2).coerceIn(0,screenHeight-height)
+        return Box(left,top,left+width,top+height)
+    }
+
     fun placeSizePx(dateSizePx: Float) = dateSizePx * (2f / 3f)
 
     fun placeTopPx(dateTop: Int, captionHeight: Int, gapPx: Int): Int? =

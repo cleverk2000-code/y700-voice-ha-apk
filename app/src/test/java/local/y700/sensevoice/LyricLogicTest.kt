@@ -4,6 +4,12 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class LyricLogicTest{
+    @Test fun hybridAndExternalUseSyncedLyricsButNativeDoesNot(){
+        assertTrue(LyricLogic.usesLrc(LyricLogic.HYBRID))
+        assertTrue(LyricLogic.usesLrc(LyricLogic.EXTERNAL))
+        assertFalse(LyricLogic.usesLrc(LyricLogic.NATIVE))
+        assertTrue(LyricLogic.parse("plain lyrics").isEmpty())
+    }
     @Test fun parsingAndWindow(){
         val lines=LyricLogic.parse("[offset:100]\n[00:01.20]one\n[00:02.300][00:03.40]two\n[00:04]three\n[00:05.000]four")
         assertEquals(listOf(1300L,2400L,3500L,4100L,5100L),lines.map{it.time})

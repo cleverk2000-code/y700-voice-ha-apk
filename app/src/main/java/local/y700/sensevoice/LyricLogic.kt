@@ -10,6 +10,16 @@ internal object LyricLogic{
     const val OFFSET="melon_lyrics_offset"
     const val EXTERNAL="external"
     const val NATIVE="native"
+    const val HYBRID="hybrid"
+    private const val HYBRID_MIGRATION="melon_lyrics_hybrid_v1"
+    fun mode(p:android.content.SharedPreferences):String {
+        if(!p.getBoolean(HYBRID_MIGRATION,false)) {
+            p.edit().putString(MODE,HYBRID).putBoolean(HYBRID_MIGRATION,true).apply()
+            return HYBRID
+        }
+        return p.getString(MODE,HYBRID)?.takeIf{it in setOf(HYBRID,EXTERNAL,NATIVE)}?:HYBRID
+    }
+    fun usesLrc(mode:String)=mode==EXTERNAL||mode==HYBRID
     private val timestamp=Regex("\\[(\\d{1,3}):(\\d{2})(?:[.:](\\d{1,3}))?\\]")
     fun parse(input:String):List<LyricLine>{
         val offset=Regex("(?im)^\\[offset:\\s*([+-]?\\d+)\\s*\\]").find(input)?.groupValues?.get(1)?.toLongOrNull()?:0L
