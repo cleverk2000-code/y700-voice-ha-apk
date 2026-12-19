@@ -1,5 +1,0 @@
-<voice-interaction-service xmlns:android="http://schemas.android.com/apk/res/android"
- android:sessionService="local.y700.sensevoice.LocalAssistantSessionService"
- android:recognitionService="local.y700.sensevoice.LocalRecognitionService"
- android:supportsAssist="true"
- android:supportsLaunchVoiceAssistFromKeyguard="true"/>

@@ -1,0 +1,15 @@
+name: Validate IU lyric metadata without outputting lyrics
+on:
+  push:
+    branches: [verify-y700-lrclib-iu-metadata-2715]
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: python .github/scripts/lrclib-iu-metadata.py
