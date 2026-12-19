@@ -32,6 +32,8 @@ class FotooDateService : AccessibilityService() {
         internal fun refresh() { active?.readFotooDate() }
         /** Geometry only: no native lyric text, no clicks, no permission changes. */
         internal fun lyricOverlayContext():FotooDateService?=active
+        /** A real focused application window can outlive a missing/stale UsageEvents transition. */
+        internal fun focusedAppPackage():String?=active?.findFocusedApp()
         internal fun nativeLyricBounds(screenWidth:Int,screenHeight:Int):FotooLayout.Box?=
             active?.findNativeLyrics(screenWidth,screenHeight)
         /** Explicit motion night schedule only; do not attempt an unsecured/keyguard bypass. */
@@ -53,29 +55,46 @@ class FotooDateService : AccessibilityService() {
     private var lastRange = -1
     private var generation = 0L
 
-    override fun onServiceConnected() { active = this }
-    private fun findNativeLyrics(screenWidth:Int,screenHeight:Int):FotooLayout.Box? {
-        if(active!==this||screenWidth<=0||screenHeight<=0)return null
-        return runCatching {
+    override fun onServiceConnected() {
+        active = this
+        runCatching {
             val config=serviceInfo
             if(config.flags and AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS==0) {
                 config.flags=config.flags or AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
                 serviceInfo=config
             }
+        }
+    }
+    @Suppress("DEPRECATION")
+    private fun windowPackage(window:AccessibilityWindowInfo):String? {
+        val root=window.root?:return null
+        return try{root.packageName?.toString()}finally{root.recycle()}
+    }
+    private fun findFocusedApp():String? {
+        if(active!==this)return null
+        return runCatching {
+            // Reject non-application overlays and ambiguous active windows. Do not use rootInActiveWindow
+            // because it can be a small floating control, a modal system window or a lyric mask.
+            windows.firstOrNull{it.type==AccessibilityWindowInfo.TYPE_APPLICATION&&it.isFocused}
+                ?.let(::windowPackage)
+        }.getOrNull()
+    }
+    private fun findNativeLyrics(screenWidth:Int,screenHeight:Int):FotooLayout.Box? {
+        if(active!==this||screenWidth<=0||screenHeight<=0)return null
+        return runCatching {
             // Only consider small, visible Melon interactive windows during LRC drawing in Fotoo.
             // Windows are inspected solely for their package name and screen rectangle.
             windows.asSequence().filter{it.type==AccessibilityWindowInfo.TYPE_SYSTEM||it.type==AccessibilityWindowInfo.TYPE_APPLICATION}
                 .mapNotNull { window ->
                     val r=Rect().also{window.getBoundsInScreen(it)}
-                    if(r.width()<8||r.height()<8||r.width()>screenWidth*.75f||r.height()>screenHeight*.65f||
-                        !Rect.intersects(Rect(0,0,screenWidth,screenHeight),r))return@mapNotNull null
-                    @Suppress("DEPRECATION")
-                    val root=window.root?:return@mapNotNull null
-                    val packageName=root.packageName?.toString()
-                    @Suppress("DEPRECATION")
-                    root.recycle()
-                    if(packageName!=MelonController.PACKAGE)null
-                    else FotooLayout.Box(r.left,r.top,r.right,r.bottom)
+                    val box=FotooLayout.nativeLyricBox(screenWidth,screenHeight,
+                        FotooLayout.Box(r.left,r.top,r.right,r.bottom))?:return@mapNotNull null
+                    if(window.isFocused&&window.type==AccessibilityWindowInfo.TYPE_APPLICATION)return@mapNotNull null
+                    val explicitTitle=window.title?.toString().orEmpty().let {
+                        it.startsWith(MelonController.PACKAGE+"/")&&
+                            ("lyric" in it.lowercase(java.util.Locale.ROOT))
+                    }
+                    if(windowPackage(window)==MelonController.PACKAGE||explicitTitle)box else null
                 }.maxByOrNull{it.width.toLong()*it.height}
         }.getOrNull()
     }

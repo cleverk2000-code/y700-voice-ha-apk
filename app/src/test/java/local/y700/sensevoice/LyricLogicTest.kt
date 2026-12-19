@@ -35,4 +35,9 @@ class LyricLogicTest{
         assertEquals(12000L,LyricLogic.position(10000,1000,3000,1f,240000))
         assertEquals(240000L,LyricLogic.position(239000,1000,3000,1f,240000))
     }
+    @Test fun distinguishesMissingFromWaitingAndError(){
+        assertEquals("lookup pending; native visible=false",LyricLogic.nativeStatus(LyricLogic.LookupState.WAITING,false))
+        assertEquals("no matching synced lyrics; native visible=true",LyricLogic.nativeStatus(LyricLogic.LookupState.NO_SYNCED_LYRICS,true))
+        assertEquals("lookup error; native visible=false",LyricLogic.nativeStatus(LyricLogic.LookupState.HTTP_ERROR,false))
+    }
 }
