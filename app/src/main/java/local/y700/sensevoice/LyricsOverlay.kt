@@ -137,7 +137,12 @@ internal class LyricsOverlay(private val context:Context){
         fun best(a:JSONArray):List<LyricLine>{
             val candidates=(0 until minOf(a.length(),100)).mapNotNull{i->a.optJSONObject(i)}
                 .filter{LyricLogic.matches(t,it.optString("trackName"),it.optString("artistName"),it.optDouble("duration",0.0))}
-                .sortedBy{if(t.duration>0)kotlin.math.abs(it.optDouble("duration",0.0)*1000-t.duration) else 0.0}
+                .sortedWith(compareByDescending<JSONObject>{
+                    LyricLogic.matchRank(t,it.optString("trackName"),it.optString("artistName"),it.optDouble("duration",0.0))
+                }.thenByDescending{
+                    val album=LyricLogic.norm(t.album)
+                    album.isNotEmpty()&&album==LyricLogic.norm(it.optString("albumName"))
+                }.thenBy{if(t.duration>0)kotlin.math.abs(it.optDouble("duration",0.0)*1000-t.duration) else 0.0})
             for(o in candidates){val l=lines(o);if(l.isNotEmpty())return l}
             return emptyList()
         }

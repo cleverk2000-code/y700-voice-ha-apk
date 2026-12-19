@@ -18,14 +18,11 @@ class LyricLogicTest{
         assertEquals("four",LyricLogic.window(lines,7000)[2])
         assertTrue(LyricLogic.parse("plain lyrics").isEmpty())
     }
-    @Test fun internationalAliases(){
+    @Test fun normalizesArtistAndTitleSpellingWithoutTrackLists(){
         val t=LyricTrack("캐치 캐치","YENA (최예나)","",180000,"")
-        assertTrue(LyricLogic.matches(t,"Catch Catch","YENA",180.0))
-        assertFalse(LyricLogic.matches(t,"Catch Catch","Other artist",180.0))
-        assertFalse(LyricLogic.matches(t,"Catch Catch","YENA",189.0))
-        assertFalse(LyricLogic.matches(t,"Catch Catch (Sped Up)","YENA",180.0))
-        assertEquals("Catch Catch" to "YENA",LyricLogic.searchPairs(t).first())
-        assertTrue(LyricLogic.matches(LyricTrack("밤편지","아이유","",240000,""),"밤 편지","IU",240.0))
+        assertTrue(LyricLogic.matches(t,"캐치캐치","YENA",180.0))
+        assertFalse(LyricLogic.matches(t,"Catch Catch","YENA",180.0))
+        assertTrue(LyricLogic.matches(t,"Catch Catch (캐치 캐치)","YENA",180.0))
     }
     @Test fun metadataAndPlayback(){
         val track=LyricTrack("밤편지","아이유","앨범",240000,"1")
@@ -40,27 +37,30 @@ class LyricLogicTest{
         assertEquals("no matching synced lyrics; native visible=true",LyricLogic.nativeStatus(LyricLogic.LookupState.NO_SYNCED_LYRICS,true))
         assertEquals("lookup error; native visible=false",LyricLogic.nativeStatus(LyricLogic.LookupState.HTTP_ERROR,false))
     }
-    @Test fun matchesExactPublishedIuBilingualAliasesWithArtistAndDuration(){
+    @Test fun acceptsBilingualProviderMetadataWithArtistAndDuration(){
         val night=LyricTrack("밤편지","아이유","Palette",253000,"")
-        assertTrue(LyricLogic.matches(night,"Through the Night","IU",253.0))
         assertTrue(LyricLogic.matches(night,"Through the Night (밤편지)","IU (아이유)",254.0))
-        assertTrue(LyricLogic.matches(night,"밤편지 (Through the Night)","아이유",253.0))
-        assertTrue(LyricLogic.searchPairs(night).contains("Through the Night" to "IU"))
-        val day=LyricTrack("Good Day (좋은 날)","IU","REAL",233000,"")
-        assertTrue(LyricLogic.matches(day,"좋은 날","아이유",233.0))
-        assertTrue(LyricLogic.matches(day,"Good Day","IU",233.0))
-        assertFalse(LyricLogic.matches(day,"좋은 날 (일본어 버전)","아이유",233.0))
-        assertFalse(LyricLogic.matches(day,"Good Day","Other Artist",233.0))
+        val day=LyricTrack("좋은 날","아이유","REAL",233000,"")
+        assertTrue(LyricLogic.matches(day,"Good day (좋은 날)","IU",235.56))
+        val unfamiliar=LyricTrack("별의 정원 (Garden of Stars)","새 가수","",185000,"")
+        assertTrue(LyricLogic.matches(unfamiliar,"Garden of Stars","새 가수",185.0))
+        assertTrue(LyricLogic.matches(unfamiliar,"별의 정원","새 가수",185.0))
+        assertTrue(LyricLogic.searchPairs(unfamiliar).contains("Garden of Stars" to "새 가수"))
+        assertTrue(LyricLogic.matches(unfamiliar,"Garden of Stars（별의 정원）","새 가수",185.0))
+        assertFalse(LyricLogic.matches(unfamiliar,"Another Garden (별의 정원)","새 가수",185.0))
     }
-    @Test fun unrelatedVersionsCannotBecomeAValidBilingualMatch(){
+    @Test fun rejectsDifferentVersionsAndUnverifiedTranslations(){
         val night=LyricTrack("밤편지","아이유","Palette",253000,"")
-        assertFalse(LyricLogic.matches(night,"Through the Night (Live)","IU",253.0))
-        assertFalse(LyricLogic.matches(night,"밤편지 (Through the Night) - Acoustic","IU",253.0))
-        assertFalse(LyricLogic.matches(night,"Through the Night","IU",261.0))
-        assertFalse(LyricLogic.matches(night,"Through the Night","IU",Double.NaN))
-        assertFalse(LyricLogic.matches(night.copy(duration=0),"Through the Night","IU",253.0))
+        assertFalse(LyricLogic.matches(night,"Through the Night","IU",253.0))
+        assertFalse(LyricLogic.matches(night,"밤편지 (Live)","IU",253.0))
+        assertFalse(LyricLogic.matches(night,"Through the Night (밤편지) - Acoustic","IU",253.0))
+        assertFalse(LyricLogic.matches(night,"Through the Night (밤편지)","IU",261.0))
+        assertFalse(LyricLogic.matches(night,"Through the Night (밤편지)","IU",Double.NaN))
+        assertFalse(LyricLogic.matches(night.copy(duration=0),"Through the Night (밤편지)","IU",253.0))
         assertTrue(LyricLogic.matches(night.copy(duration=0),"밤편지","아이유",0.0))
-        assertFalse(LyricLogic.matches(night.copy(artist="Other Artist"),"Through the Night","Other Artist",253.0))
+        assertFalse(LyricLogic.matches(night,"Through the Night (밤편지)","Other Artist",253.0))
         assertFalse(LyricLogic.matches(night.copy(title="밤편지 (Live)"),"Through the Night","IU",253.0))
+        assertEquals(2,LyricLogic.matchRank(night,"밤 편지","IU",253.0))
+        assertEquals(1,LyricLogic.matchRank(night,"Through the Night (밤편지)","IU",253.0))
     }
 }
