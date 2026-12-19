@@ -13,11 +13,6 @@ import android.text.Layout
 import android.text.StaticLayout
 import android.util.Log
 import android.view.*
-import android.graphics.drawable.GradientDrawable
-import android.widget.LinearLayout
-import android.widget.ScrollView
-import android.widget.TextView
-import android.util.TypedValue
 import okhttp3.*
 import org.json.*
 import java.util.concurrent.TimeUnit
@@ -30,16 +25,6 @@ internal class LyricsOverlay(private val context:Context){
     private val http=OkHttpClient.Builder().connectTimeout(6,TimeUnit.SECONDS).readTimeout(8,TimeUnit.SECONDS).callTimeout(12,TimeUnit.SECONDS).followRedirects(false).build()
     private val worker=Executors.newSingleThreadExecutor()
     private data class Cache(val lines:List<LyricLine>,val state:LyricLogic.LookupState,val expires:Long)
-    private data class PlainCache(val rows:List<String>,val expires:Long)
-    private val plainCache=object:LinkedHashMap<LyricTrack,PlainCache>(10,.75f,true){
-        override fun removeEldestEntry(eldest:MutableMap.MutableEntry<LyricTrack,PlainCache>?)=size>8
-    }
-    private var plainPending=false
-    private var plainNext=0L
-    private var plainRows=emptyList<String>()
-    private var small:LinearLayout?=null
-    private var smallPlacement:FotooLayout.Rail?=null
-    private var smallAlpha=-1
     private var lookupState=LyricLogic.LookupState.WAITING
     private var attachedRequestedTrusted=false
     private val cache=object:LinkedHashMap<LyricTrack,Cache>(16,.75f,true){
@@ -76,17 +61,15 @@ internal class LyricsOverlay(private val context:Context){
         val current=read(controller)?:run{hide();return}
         if(track!=current){
             invalidateRequest();track=current;lines=emptyList();nextFetch=0
-            val prior=plainCache[current]?.takeIf{it.expires>SystemClock.elapsedRealtime()}
-            plainRows=prior?.rows.orEmpty();plainNext=prior?.expires?:0L
             lookupState=LyricLogic.LookupState.WAITING
             status("track changed duration_ms="+current.duration)
-            hideWindow();hideSmall()
+            hideWindow()
             val cached=cache[current]
             if(cached!=null&&cached.expires>SystemClock.elapsedRealtime()){
                 lines=cached.lines;lookupState=cached.state;nextFetch=cached.expires
             }
         }
-        if(lines.isEmpty()&&!pending&&!plainPending&&SystemClock.elapsedRealtime()>=nextFetch){
+        if(lines.isEmpty()&&!pending&&SystemClock.elapsedRealtime()>=nextFetch){
             pending=true;lookupState=LyricLogic.LookupState.WAITING
             status("lookup started")
             val id=generation
@@ -114,30 +97,21 @@ internal class LyricsOverlay(private val context:Context){
         if(lines.isEmpty()){
             hideWindow()
             if(hybrid){
-                if(lookupState!=LyricLogic.LookupState.WAITING){
-                    requestPlain(current)
-                    if(plainRows.isNotEmpty()){
-                        showSmall(plainRows,transparency,musicVisible)
-                        return
-                    }
-                }
                 val box=if(Build.VERSION.SDK_INT>=30)wm.currentWindowMetrics.bounds else null
                 val metrics=context.resources.displayMetrics
                 val native=FotooDateService.nativeLyricBounds(box?.width()?:metrics.widthPixels,
                     box?.height()?:metrics.heightPixels)
                 geometryLog(LyricLogic.nativeStatus(lookupState,native!=null))
             }
-            hideSmall()
             return
         }
-        hideSmall()
         val position=LyricLogic.position(state.position,state.lastPositionUpdateTime,SystemClock.elapsedRealtime(),state.playbackSpeed,current.duration)+offset
         show(LyricLogic.window(lines,position),transparency,musicVisible,hybrid)
     }
     @Volatile private var activeGeneration=0L
-    private fun fetch(uri:Uri,id:Long,plain:Boolean=false):String?{
+    private fun fetch(uri:Uri,id:Long):String?{
         if(activeGeneration!=id||closed)return null
-        val call=http.newCall(Request.Builder().url(uri.toString()).header("User-Agent","Y700 Slideshow/2.7.20").header("Accept",if(plain)"text/html" else "application/json").build())
+        val call=http.newCall(Request.Builder().url(uri.toString()).header("User-Agent","Y700 Slideshow/2.5.2 (personal synchronized lyrics display)").header("Accept","application/json").build())
         // Cancellation is safe even if the previous call is already complete.
         synchronized(this){
             if(activeGeneration!=id||closed){call.cancel();return null}
@@ -145,97 +119,12 @@ internal class LyricsOverlay(private val context:Context){
         }
         return call.execute().use{r->
             if(r.code==404)return@use null
-            if(!r.isSuccessful)error("Lyrics HTTP "+r.code)
+            if(!r.isSuccessful)error("LRCLIB HTTP "+r.code)
             val body=r.body?:return@use null
             val src=body.source()
-            if(src.request(if(plain)524289L else 2000001L))error("Lyrics response too large")
+            if(src.request(2000001L))error("LRCLIB response too large")
             src.readUtf8()
         }
-    }
-    private fun requestPlain(t:LyricTrack) {
-        val now=SystemClock.elapsedRealtime()
-        if(plainPending||now<plainNext)return
-        val songId=MelonSmallLyrics.songId(t,now)?:return
-        plainPending=true
-        val id=generation
-        worker.execute{
-            val u=Uri.parse("https://kkosvc.melon.com/mwk/song/lyric.htm").buildUpon()
-                .appendQueryParameter("songId",songId).build()
-            val result=runCatching{fetch(u,id,true)?.let{MelonSmallLyrics.parse(it,t)}.orEmpty()}
-            main.post{
-                if(closed||generation!=id||track!=t)return@post
-                plainPending=false;request=null
-                plainRows=result.getOrDefault(emptyList())
-                plainNext=SystemClock.elapsedRealtime()+when {
-                    plainRows.isNotEmpty()->3_600_000L
-                    result.isSuccess->900_000L
-                    else->120_000L
-                }
-                plainCache[t]=PlainCache(plainRows,plainNext)
-                status(if(plainRows.isEmpty())"public lyric fallback unavailable" else "public lyric fallback verified")
-            }
-        }
-    }
-    private fun showSmall(rows:List<String>,transparency:Int,musicVisible:Boolean) {
-        val bounds=if(Build.VERSION.SDK_INT>=30)wm.currentWindowMetrics.bounds else null
-        val metrics=context.resources.displayMetrics
-        val rail=FotooLayout.rail(bounds?.width()?:metrics.widthPixels,bounds?.height()?:metrics.heightPixels,musicVisible)
-        if(rail.lyricsHeight<=0){hideSmall();return}
-        if(smallPlacement!=rail)hideSmall()
-        val unit=rail.width/384f
-        val card=small?:run{
-            val panel=LinearLayout(context).apply {
-                orientation=LinearLayout.VERTICAL
-                val horizontal=(19*unit).toInt()
-                val vertical=(13*unit).toInt()
-                setPadding(horizontal,vertical,horizontal,vertical)
-            }
-            val heading=TextView(context).apply {
-                text="멜론 가사 · 싱크 없음"
-                setTextColor(Color.rgb(190,205,219))
-                setTextSize(TypedValue.COMPLEX_UNIT_PX,20f*unit)
-                setPadding(0,0,0,(8*unit).toInt())
-                setShadowLayer(2f,0f,1f,Color.BLACK)
-            }
-            val body=TextView(context).apply {
-                text=rows.joinToString("\n")
-                setTextColor(Color.WHITE)
-                setTextSize(TypedValue.COMPLEX_UNIT_PX,28f*unit)
-                setLineSpacing(5f*unit,1f)
-                setShadowLayer(2f,0f,1f,Color.BLACK)
-            }
-            val scroll=ScrollView(context).apply {
-                addView(body)
-                isFillViewport=true
-                isVerticalScrollBarEnabled=true
-                overScrollMode=View.OVER_SCROLL_NEVER
-            }
-            panel.addView(heading)
-            panel.addView(scroll,LinearLayout.LayoutParams(-1,0,1f))
-            val lp=FrameInfoOverlay.overlayParams(rail.width,rail.lyricsHeight).apply{
-                gravity=Gravity.TOP or Gravity.LEFT;x=rail.left;y=rail.lyricsTop
-                flags=flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
-                setTitle("Slideshow Small Melon Lyrics")
-            }
-            FrameInfoOverlay.prepareImmersive(panel)
-            try{wm.addView(panel,lp)}catch(e:Exception){status("small lyric card attach failed "+e.javaClass.simpleName);return}
-            small=panel;smallPlacement=rail
-            FrameInfoOverlay.reassertImmersive(panel)
-            geometryLog("small Melon lyrics attached")
-            panel
-        }
-        if(smallAlpha!=transparency){
-            card.background=GradientDrawable().apply{
-                cornerRadius=22f*unit
-                setColor(Color.argb(FrameInfoOverlay.cardAlpha(transparency),15,22,31))
-            }
-            smallAlpha=transparency
-        }
-    }
-    private fun hideSmall(){
-        val v=small?:return
-        small=null;smallPlacement=null;smallAlpha=-1
-        runCatching{wm.removeViewImmediate(v)}
     }
     private fun lookup(t:LyricTrack,id:Long):List<LyricLine>{
         val pairs=LyricLogic.searchPairs(t)
@@ -327,16 +216,16 @@ internal class LyricsOverlay(private val context:Context){
         if(v!=null)try{manager?.removeViewImmediate(v)}catch(_:Exception){}
     }
     private fun invalidateRequest(){
-        generation++;activeGeneration=generation;pending=false;plainPending=false
+        generation++;activeGeneration=generation;pending=false
         synchronized(this){request?.cancel();request=null}
     }
     fun hide(){
-        hideWindow();hideSmall()
+        hideWindow()
         geometryLog("inactive")
-        if(pending||plainPending){invalidateRequest();nextFetch=0L}
+        if(pending){invalidateRequest();nextFetch=0L}
     }
     fun close(){
-        closed=true;invalidateRequest();hideWindow();hideSmall();main.removeCallbacksAndMessages(null)
+        closed=true;invalidateRequest();hideWindow();main.removeCallbacksAndMessages(null)
         worker.shutdownNow();http.dispatcher.cancelAll();http.connectionPool.evictAll();http.dispatcher.executorService.shutdown()
     }
 }
