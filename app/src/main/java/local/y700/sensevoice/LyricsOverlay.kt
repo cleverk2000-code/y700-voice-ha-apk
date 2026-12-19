@@ -115,7 +115,7 @@ internal class LyricsOverlay(private val context:Context){
     @Volatile private var activeGeneration=0L
     private fun fetch(url:String,id:Long,timeoutMs:Long):LyricProviders.Reply?{
         if(activeGeneration!=id||closed)return null
-        val call=http.newCall(Request.Builder().url(url).header("User-Agent","Y700 Slideshow/2.7.22 (https://github.com/cleverk2000-code/y700-voice-ha-apk)").header("Accept","application/json").build())
+        val call=http.newCall(Request.Builder().url(url).header("User-Agent","Y700 Slideshow/2.7.23 (https://github.com/cleverk2000-code/y700-voice-ha-apk)").header("Accept","application/json").build())
         call.timeout().timeout(timeoutMs,TimeUnit.MILLISECONDS)
         synchronized(this){
             if(activeGeneration!=id||closed){call.cancel();return null}
@@ -156,13 +156,11 @@ internal class LyricsOverlay(private val context:Context){
             val owner=if(useTrusted)service?:return null else context
             val manager=if(useTrusted)owner.getSystemService(WindowManager::class.java) else wm
             val v=LyricView(owner)
-            v.coverOpaque=hybrid
             val lp=FrameInfoOverlay.overlayParams(box.width,box.height).apply{
                 gravity=Gravity.TOP or Gravity.LEFT;x=box.left;y=box.top
                 if(useTrusted){
                     type=WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
-                    // A trusted, non-touchable window can be completely opaque over Melon.
-                    alpha=1f
+                    // Keep the same window opacity as the ordinary weather/calendar cards.
                 }
                 setTitle("Slideshow Lyrics Five Slots")
             }
@@ -204,8 +202,7 @@ internal class LyricsOverlay(private val context:Context){
 private class LyricView(c:Context):View(c){
     var rows=List(FotooLayout.LYRIC_SLOTS){""}
     var transparency=84
-    var coverOpaque=false
-    private val p=TextPaint(Paint.ANTI_ALIAS_FLAG)
+    private val cardPaint=Paint(Paint.ANTI_ALIAS_FLAG)
 
     /** Fit width and vertical space together; allow a second line before truncation is necessary. */
     private fun fitted(value:String, availableWidth:Int, availableHeight:Int, preferred:Float, color:Int, bold:Boolean):StaticLayout {
@@ -245,11 +242,9 @@ private class LyricView(c:Context):View(c){
 
     override fun onDraw(canvas:Canvas){
         val unit=width/384f
-        if(coverOpaque)canvas.drawColor(Color.rgb(15,22,31))
-        else {
-            p.color=Color.argb(FrameInfoOverlay.cardAlpha(transparency),15,22,31)
-            canvas.drawRoundRect(0f,0f,width.toFloat(),height.toFloat(),22*unit,22*unit,p)
-        }
+        // Identical surface, radius, border and transparency to the calendar card.
+        val inset=0.7f*unit
+        FrameInfoOverlay.drawCard(canvas,cardPaint,inset,inset,width-inset,height-inset,transparency,unit)
         val x=(18*unit).toInt().coerceAtLeast(1)
         val vpad=(11*unit).toInt().coerceAtLeast(1)
         val available=(width-2*x).coerceAtLeast(1)

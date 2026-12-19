@@ -62,6 +62,15 @@ internal class FrameInfoOverlay(private val context:Context){
             enabled&&!busy&&interactive&&!locked&&allowed&&pkg==PhotoFrameController.DEFAULT_FRAME
         fun overlayForeground(focusedApp:String?,usageEventApp:String?)=focusedApp?:usageEventApp
         fun cardAlpha(transparency:Int)=((100-transparency.coerceIn(0,100))*255/100)
+        /** Shared translucent card surface for weather, calendar and synchronized lyrics. */
+        fun drawCard(c:Canvas,p:Paint,l:Float,t:Float,r:Float,b:Float,trans:Int,scale:Float=1f){
+            p.style=Paint.Style.FILL;p.color=Color.argb(cardAlpha(trans),22,26,34)
+            c.drawRoundRect(l,t,r,b,22f*scale,22f*scale,p)
+            if(trans<100){
+                p.style=Paint.Style.STROKE;p.strokeWidth=1.4f*scale;p.color=Color.argb(70,255,255,255)
+                c.drawRoundRect(l,t,r,b,22f*scale,22f*scale,p);p.style=Paint.Style.FILL
+            }
+        }
         const val GEAR_SCALE=26f/44f
         // Anchor to the same 1600-unit width as the weather/calendar cards.
         // Center above the weather card's right end, left of the calendar.
@@ -312,12 +321,7 @@ private class FrameInfoView(context:Context):View(context){
         p.setShadowLayer(2f,0f,1f,Color.argb(175,0,0,0));c.drawText(s,x,y,p);p.clearShadowLayer()
     }
     private fun card(c:Canvas,l:Float,t:Float,r:Float,b:Float,trans:Int){
-        p.style=Paint.Style.FILL;p.color=Color.argb(FrameInfoOverlay.cardAlpha(trans),22,26,34)
-        c.drawRoundRect(l,t,r,b,22f,22f,p)
-        if(trans<100){
-            p.style=Paint.Style.STROKE;p.strokeWidth=1.4f;p.color=Color.argb(70,255,255,255)
-            c.drawRoundRect(l,t,r,b,22f,22f,p);p.style=Paint.Style.FILL
-        }
+        FrameInfoOverlay.drawCard(c,p,l,t,r,b,trans)
     }
     private fun line(c:Canvas,x:Float,y:Float,x2:Float,y2:Float,color:Int,width:Float=1.5f){
         p.color=color;p.strokeWidth=width;p.strokeCap=Paint.Cap.ROUND;p.style=Paint.Style.STROKE;c.drawLine(x,y,x2,y2,p);p.style=Paint.Style.FILL
