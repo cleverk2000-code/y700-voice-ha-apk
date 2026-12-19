@@ -24,7 +24,9 @@ internal class LyricsOverlay(private val context:Context){
     private val wm=context.getSystemService(WindowManager::class.java)
     private val http=OkHttpClient.Builder().connectTimeout(6,TimeUnit.SECONDS).readTimeout(8,TimeUnit.SECONDS).callTimeout(12,TimeUnit.SECONDS).followRedirects(false).build()
     private val worker=Executors.newSingleThreadExecutor()
-    private data class Cache(val lines:List<LyricLine>,val expires:Long)
+    private data class Cache(val lines:List<LyricLine>,val state:LyricLogic.LookupState,val expires:Long)
+    private var lookupState=LyricLogic.LookupState.WAITING
+    private var attachedRequestedTrusted=false
     private val cache=object:LinkedHashMap<LyricTrack,Cache>(16,.75f,true){
         override fun removeEldestEntry(eldest:MutableMap.MutableEntry<LyricTrack,Cache>?)=size>12
     }
@@ -59,15 +61,16 @@ internal class LyricsOverlay(private val context:Context){
         val current=read(controller)?:run{hide();return}
         if(track!=current){
             invalidateRequest();track=current;lines=emptyList();nextFetch=0
+            lookupState=LyricLogic.LookupState.WAITING
             status("track changed duration_ms="+current.duration)
             hideWindow()
             val cached=cache[current]
             if(cached!=null&&cached.expires>SystemClock.elapsedRealtime()){
-                lines=cached.lines;nextFetch=cached.expires
+                lines=cached.lines;lookupState=cached.state;nextFetch=cached.expires
             }
         }
         if(lines.isEmpty()&&!pending&&SystemClock.elapsedRealtime()>=nextFetch){
-            pending=true
+            pending=true;lookupState=LyricLogic.LookupState.WAITING
             status("lookup started")
             val id=generation
             worker.execute{
@@ -76,17 +79,32 @@ internal class LyricsOverlay(private val context:Context){
                     if(closed||generation!=id||track!=current)return@post
                     pending=false;request=null
                     lines=result.getOrDefault(emptyList())
+                    lookupState=when {
+                        lines.isNotEmpty()->LyricLogic.LookupState.MATCHED
+                        result.isSuccess->LyricLogic.LookupState.NO_SYNCED_LYRICS
+                        else->LyricLogic.LookupState.HTTP_ERROR
+                    }
                     status(if(lines.isNotEmpty())"lookup matched lines="+lines.size else if(result.isSuccess)"lookup no matching synced lyrics" else "lookup error="+result.exceptionOrNull()?.javaClass?.simpleName)
                     nextFetch=SystemClock.elapsedRealtime()+when{
                         lines.isNotEmpty()->3600000L
                         result.isSuccess->900000L
                         else->60000L
                     }
-                    cache[current]=Cache(lines,nextFetch)
+                    cache[current]=Cache(lines,lookupState,nextFetch)
                 }
             }
         }
-        if(lines.isEmpty()){hideWindow();if(hybrid)geometryLog("native fallback active");return}
+        if(lines.isEmpty()){
+            hideWindow()
+            if(hybrid){
+                val box=if(Build.VERSION.SDK_INT>=30)wm.currentWindowMetrics.bounds else null
+                val metrics=context.resources.displayMetrics
+                val native=FotooDateService.nativeLyricBounds(box?.width()?:metrics.widthPixels,
+                    box?.height()?:metrics.heightPixels)
+                geometryLog(LyricLogic.nativeStatus(lookupState,native!=null))
+            }
+            return
+        }
         val position=LyricLogic.position(state.position,state.lastPositionUpdateTime,SystemClock.elapsedRealtime(),state.playbackSpeed,current.duration)+offset
         show(LyricLogic.window(lines,position),transparency,musicVisible,hybrid)
     }
@@ -132,17 +150,15 @@ internal class LyricsOverlay(private val context:Context){
         val exact=fetch(u.build(),id)?.let{JSONObject(it)}
         if(exact!=null){val l=lines(exact);if(l.isNotEmpty())return l}
         for((title,artist) in pairs){
-            if(!active())return emptyList()
+            if(!active())throw IllegalStateException("LRCLIB lookup interrupted or timed out")
             val search=Uri.parse("https://lrclib.net/api/search").buildUpon().appendQueryParameter("track_name",title).appendQueryParameter("artist_name",artist).build()
             val a=fetch(search,id)?.let{JSONArray(it)}?:continue
             val l=best(a);if(l.isNotEmpty())return l
         }
-        if(active()){
-            val q=Uri.parse("https://lrclib.net/api/search").buildUpon().appendQueryParameter("q",first.first+" "+first.second).build()
-            val a=fetch(q,id)?.let{JSONArray(it)}
-            if(a!=null)return best(a)
-        }
-        return emptyList()
+        if(!active())throw IllegalStateException("LRCLIB lookup interrupted or timed out")
+        val q=Uri.parse("https://lrclib.net/api/search").buildUpon().appendQueryParameter("q",first.first+" "+first.second).build()
+        val a=fetch(q,id)?.let{JSONArray(it)}
+        return if(a==null)emptyList() else best(a)
     }
     private fun geometryLog(value:String){
         if(geometryStatus!=value){geometryStatus=value;Log.i("Y700LyricHybrid",value)}
@@ -158,7 +174,7 @@ internal class LyricsOverlay(private val context:Context){
         val native=if(service!=null)FotooDateService.nativeLyricBounds(screenWidth,screenHeight) else null
         val box=FotooLayout.coverRail(screenWidth,screenHeight,rail,native)
         val trusted=service!=null
-        if(view!=null&&(attachedBox!=box||attachedHybrid!=hybrid||attachedTrusted!=trusted))hideWindow()
+        if(view!=null&&(attachedBox!=box||attachedHybrid!=hybrid||attachedRequestedTrusted!=trusted))hideWindow()
         fun attach(useTrusted:Boolean):LyricView?{
             val owner=if(useTrusted)service?:return null else context
             val manager=if(useTrusted)owner.getSystemService(WindowManager::class.java) else wm
@@ -177,12 +193,13 @@ internal class LyricsOverlay(private val context:Context){
             try{manager.addView(v,lp)}catch(e:Exception){
                 status("overlay attach failed="+e.javaClass.simpleName);return null
             }
-            viewManager=manager;view=v;attachedBox=box;attachedHybrid=hybrid;attachedTrusted=useTrusted
+            viewManager=manager;view=v;attachedBox=box;attachedHybrid=hybrid
+            attachedTrusted=useTrusted;attachedRequestedTrusted=trusted
             FrameInfoOverlay.reassertImmersive(v)
             status("overlay attached")
             return v
         }
-        val v=view?:attach(trusted)?:return
+        val v=view?:attach(trusted)?:(if(trusted)attach(false) else null)?:return
         if(hybrid)geometryLog("LRC priority trusted="+attachedTrusted+" native_window="+(native!=null)+" covers="+(native!=null&&box.contains(native)))
         else geometryLog("external only")
         val visible=List(FotooLayout.LYRIC_SLOTS){ rows.getOrNull(it).orEmpty() }

@@ -7,8 +7,8 @@ android {
         applicationId = "local.y700.googlevoice"
         minSdk = 26
         targetSdk = 34
-        versionCode = 57
-        versionName = "2.7.13"
+        versionCode = 58
+        versionName = "2.7.14"
         ndk { abiFilters += "arm64-v8a" }
         externalNativeBuild { cmake { arguments += listOf("-DANDROID_STL=c++_static","-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON") } }
     }

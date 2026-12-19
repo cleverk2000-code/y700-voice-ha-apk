@@ -62,4 +62,10 @@ class FotooLayoutTest {
         assertEquals(68,FotooLayout.placeTopPx(100,29,3))
         assertNull(FotooLayout.placeTopPx(12,29,3))
     }
+    @Test fun validatesSmallNativeWindowAndClipsScreenEdges(){
+        val outside=FotooLayout.Box(1450,41,1650,215)
+        assertEquals(FotooLayout.Box(1450,41,1600,215),FotooLayout.nativeLyricBox(1600,1000,outside))
+        assertNull(FotooLayout.nativeLyricBox(1600,1000,FotooLayout.Box(0,0,1600,1000)))
+        assertNull(FotooLayout.nativeLyricBox(1600,1000,FotooLayout.Box(1599,0,1800,200)))
+    }
 }

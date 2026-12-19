@@ -12,6 +12,12 @@ class FrameInfoOverlayTest{
         assertFalse(FrameInfoOverlay.shouldShow(false,false,true,false,true,"com.bo.fotoo"))
         assertFalse(FrameInfoOverlay.shouldShow(true,false,true,false,true,null))
     }
+    @Test fun focusedAppOutranksStaleUsageEvent(){
+        assertEquals("com.bo.fotoo",FrameInfoOverlay.overlayForeground("com.bo.fotoo","com.iloen.melon"))
+        assertEquals("com.iloen.melon",FrameInfoOverlay.overlayForeground("com.iloen.melon","com.bo.fotoo"))
+        assertEquals("com.bo.fotoo",FrameInfoOverlay.overlayForeground(null,"com.bo.fotoo"))
+        assertNull(FrameInfoOverlay.overlayForeground(null,null))
+    }
     @Test fun calendarCentersFourFiveAndSixWeekMonths(){
         for(rows in 4..6){
             val dy=FrameInfoOverlay.calendarOffset(rows)

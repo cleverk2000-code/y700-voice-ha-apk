@@ -60,6 +60,7 @@ internal class FrameInfoOverlay(private val context:Context){
         }
         fun shouldShow(enabled:Boolean,busy:Boolean,interactive:Boolean,locked:Boolean,allowed:Boolean,pkg:String?)=
             enabled&&!busy&&interactive&&!locked&&allowed&&pkg==PhotoFrameController.DEFAULT_FRAME
+        fun overlayForeground(focusedApp:String?,usageEventApp:String?)=focusedApp?:usageEventApp
         fun cardAlpha(transparency:Int)=((100-transparency.coerceIn(0,100))*255/100)
         const val GEAR_SCALE=26f/44f
         // Anchor to the same 1600-unit width as the weather/calendar cards.
@@ -99,6 +100,12 @@ internal class FrameInfoOverlay(private val context:Context){
     private var scanAt=0L
     private var eventAt=0L
     private var foregroundSince=0L
+    private var observedForeground:String?=null
+    private var observedActivity:String?=null
+    private var lyricGate=""
+    private fun gate(value:String) {
+        if(value!=lyricGate){lyricGate=value;android.util.Log.i("Y700LyricsGate",value)}
+    }
     private var weather:FrameWeather?=null
     private var weatherError=false
     private var fetching=false
@@ -117,7 +124,7 @@ internal class FrameInfoOverlay(private val context:Context){
         main.removeCallbacks(poll)
         if(power.isInteractive)main.post(poll)
     }
-    fun screenOff(){main.removeCallbacks(poll);foreground=null;foregroundActivity=null;scanAt=0;eventAt=0;foregroundSince=0L;hide()}
+    fun screenOff(){main.removeCallbacks(poll);foreground=null;foregroundActivity=null;observedForeground=null;observedActivity=null;scanAt=0;eventAt=0;foregroundSince=0L;gate("screen off");hide()}
     fun suspendForVoice(){suspended=true;foregroundSince=0L;hide()}
     fun voiceEnded(){suspended=false;resume()}
     private fun foregroundPackage():String?{
@@ -147,11 +154,15 @@ internal class FrameInfoOverlay(private val context:Context){
         val p=prefs(context)
         val weatherOn=p.getBoolean(WEATHER_KEY,true)
         val calendarOn=p.getBoolean(CALENDAR_KEY,true)
-        val allowed=Settings.canDrawOverlays(context)&&PhotoFrameController.usageAllowed(context)
-        val oldPackage=foreground
-        val oldActivity=foregroundActivity
-        val pkg=if(allowed&&power.isInteractive)foregroundPackage() else null
-        if(pkg!=oldPackage||foregroundActivity!=oldActivity){
+        val allowed=Settings.canDrawOverlays(context)
+        val interactive=power.isInteractive
+        val locked=keyguard.isKeyguardLocked
+        val focused=if(allowed&&interactive&&!locked)FotooDateService.focusedAppPackage() else null
+        val fromUsage=if(allowed&&interactive&&!locked)foregroundPackage() else null
+        val pkg=overlayForeground(focused,fromUsage)
+        val activity=if(focused==null&&pkg!=null)foregroundActivity else null
+        if(pkg!=observedForeground||activity!=observedActivity){
+            observedForeground=pkg;observedActivity=activity
             foregroundSince=SystemClock.elapsedRealtime()
             hide()
         }
@@ -161,12 +172,22 @@ internal class FrameInfoOverlay(private val context:Context){
                 hide();return
             }
         }
-        if(!shouldShow(PhotoFrameController.enabled(context),suspended,power.isInteractive,keyguard.isKeyguardLocked,allowed,pkg)){
+        val frameEnabled=PhotoFrameController.enabled(context)
+        if(!shouldShow(frameEnabled,suspended,interactive,locked,allowed,pkg)){
+            gate(when {
+                !frameEnabled->"frame disabled"
+                suspended->"voice active"
+                !interactive||locked->"screen inactive"
+                !allowed->"overlay permission unavailable"
+                pkg==null->"foreground unavailable"
+                else->"not Fotoo"
+            })
             foregroundSince=0L;hide();return
         }
         // Let the playback activity finish its own immersive transition before attaching.
         if(foregroundSince==0L)foregroundSince=SystemClock.elapsedRealtime()
-        if(!readyToAttach(SystemClock.elapsedRealtime()-foregroundSince))return
+        if(!readyToAttach(SystemClock.elapsedRealtime()-foregroundSince)){gate("Fotoo settling");return}
+        gate(if(focused!=null)"Fotoo via focused window" else "Fotoo via usage event")
         showGear()
         FotooDateService.refresh()
         location.update(FotooDateService.caption)

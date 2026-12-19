@@ -20,6 +20,13 @@ internal object LyricLogic{
         return p.getString(MODE,HYBRID)?.takeIf{it in setOf(HYBRID,EXTERNAL,NATIVE)}?:HYBRID
     }
     fun usesLrc(mode:String)=mode==EXTERNAL||mode==HYBRID
+    enum class LookupState { WAITING, MATCHED, NO_SYNCED_LYRICS, HTTP_ERROR }
+    fun nativeStatus(state:LookupState,observed:Boolean):String = when(state){
+        LookupState.WAITING->"lookup pending; native visible=$observed"
+        LookupState.MATCHED->"LRC matched"
+        LookupState.NO_SYNCED_LYRICS->"no matching synced lyrics; native visible=$observed"
+        LookupState.HTTP_ERROR->"lookup error; native visible=$observed"
+    }
     private val timestamp=Regex("\\[(\\d{1,3}):(\\d{2})(?:[.:](\\d{1,3}))?\\]")
     fun parse(input:String):List<LyricLine>{
         val offset=Regex("(?im)^\\[offset:\\s*([+-]?\\d+)\\s*\\]").find(input)?.groupValues?.get(1)?.toLongOrNull()?:0L

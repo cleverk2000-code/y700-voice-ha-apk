@@ -41,12 +41,16 @@ internal object FotooLayout {
         val height get()=bottom-top
         fun contains(b:Box)=left<=b.left&&top<=b.top&&right>=b.right&&bottom>=b.bottom
     }
-    fun coverRail(screenWidth:Int,screenHeight:Int,rail:Rail,native:Box?):Box {
-        val standard=Box(rail.left,rail.lyricsTop,rail.left+rail.width,rail.lyricsTop+rail.lyricsHeight)
-        if(native==null||rail.lyricsHeight<=0||screenWidth<=0||screenHeight<=0)return standard
+    fun nativeLyricBox(screenWidth:Int,screenHeight:Int,native:Box):Box? {
+        if(screenWidth<=0||screenHeight<=0)return null
         val n=Box(native.left.coerceIn(0,screenWidth),native.top.coerceIn(0,screenHeight),
             native.right.coerceIn(0,screenWidth),native.bottom.coerceIn(0,screenHeight))
-        if(n.width<8||n.height<8||n.width>screenWidth*.75f||n.height>screenHeight*.65f)return standard
+        return n.takeIf{it.width>=8&&it.height>=8&&it.width<=screenWidth*.75f&&it.height<=screenHeight*.65f}
+    }
+    fun coverRail(screenWidth:Int,screenHeight:Int,rail:Rail,native:Box?):Box {
+        val standard=Box(rail.left,rail.lyricsTop,rail.left+rail.width,rail.lyricsTop+rail.lyricsHeight)
+        if(native==null||rail.lyricsHeight<=0)return standard
+        val n=nativeLyricBox(screenWidth,screenHeight,native)?:return standard
         if(standard.contains(n))return standard
         val width=maxOf(standard.width,n.width).coerceAtMost(screenWidth)
         val height=maxOf(standard.height,n.height).coerceAtMost(screenHeight)
