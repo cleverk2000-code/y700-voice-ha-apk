@@ -58,19 +58,44 @@ internal object LyricLogic{
         }
         return (official+names).distinctBy(::norm)
     }
-    fun titleNames(t:LyricTrack):List<String>{
+    // Official bilingual titles (1theK releases): BzYnNdJhZQw and jeqdYqsrsA0.
+    // Only these exact IU titles form equivalence classes; never strip arbitrary
+    // "(Live)", "(Japanese Version)" etc. from a title to manufacture a match.
+    private val officialIuTitles=listOf("밤편지" to "Through the Night","좋은 날" to "Good Day")
+    private fun officialIuTitle(title:String,artist:String):Pair<String,String>?{
+        if(artistNames(artist).none{norm(it) in setOf("iu","아이유")})return null
+        val key=norm(title)
+        return officialIuTitles.firstOrNull{(ko,en)->
+            val k=norm(ko);val e=norm(en)
+            key==k||key==e||key==k+e||key==e+k
+        }
+    }
+    private fun ordinaryTitleNames(t:LyricTrack):List<String>{
         val title=t.title.trim()
-        val keys=artistNames(t.artist).map(::norm)
-        val alias=if("yena" in keys&&norm(title) in setOf("캐치캐치","catchcatch"))listOf("Catch Catch","캐치 캐치") else emptyList()
-        return (alias+title).filter{it.isNotBlank()}.distinctBy(::norm)
+        val yena=artistNames(t.artist).any{norm(it)=="yena"}
+        val aliases=if(yena&&norm(title) in setOf("캐치캐치","catchcatch"))listOf("Catch Catch","캐치 캐치") else emptyList()
+        return (aliases+title).filter{it.isNotBlank()}.distinctBy(::norm)
+    }
+    fun titleNames(t:LyricTrack):List<String>{
+        val ordinary=ordinaryTitleNames(t)
+        val bilingual=officialIuTitle(t.title,t.artist)?:return ordinary
+        // Search the observed title first, then each officially published name.
+        return (ordinary+listOf(bilingual.first,bilingual.second)).distinctBy(::norm)
     }
     fun searchPairs(t:LyricTrack):List<Pair<String,String>>{
         return titleNames(t).flatMap{title->artistNames(t.artist).map{artist->title to artist}}.distinct().take(6)
     }
-    fun matches(t:LyricTrack,title:String,artist:String,durationSeconds:Double)=
-        titleNames(t).any{norm(it)==norm(title)}&&
-        artistNames(t.artist).any{expected->artistNames(artist).any{norm(expected)==norm(it)}}&&
-        (t.duration<=0||durationSeconds>0&&kotlin.math.abs(durationSeconds*1000-t.duration)<=5000)
+    fun matches(t:LyricTrack,title:String,artist:String,durationSeconds:Double):Boolean{
+        val artists=artistNames(artist).map(::norm).toSet()
+        if(artistNames(t.artist).none{norm(it) in artists})return false
+        val hasDurationMatch=t.duration>0&&durationSeconds.isFinite()&&durationSeconds>0&&
+            kotlin.math.abs(durationSeconds*1000-t.duration)<=5000
+        if(t.duration>0&&!hasDurationMatch)return false
+        if(ordinaryTitleNames(t).any{norm(it)==norm(title)})return true
+        if(!hasDurationMatch)return false
+        val observed=officialIuTitle(t.title,t.artist)?:return false
+        return observed==officialIuTitle(title,artist)
+    }
     fun position(position:Long,updated:Long,now:Long,speed:Float,duration:Long):Long{
         val delta=if(updated>0&&now>=updated&&speed.isFinite()&&speed>0)( (now-updated)*speed ).toLong() else 0L
         val result=(position.coerceAtLeast(0)+delta).coerceAtLeast(0)
