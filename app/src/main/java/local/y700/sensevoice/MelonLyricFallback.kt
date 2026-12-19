@@ -10,7 +10,7 @@ internal object MelonLyricFallback {
     private const val PLAYER="com.iloen.melon.MusicBrowserActivity"
 
     fun shouldOpen(state:LyricLogic.LookupState,nativeVisible:Boolean,attempted:Boolean,voiceActive:Boolean):Boolean=
-        state==LyricLogic.LookupState.NO_SYNCED_LYRICS && !nativeVisible && !attempted && !voiceActive
+        state in setOf(LyricLogic.LookupState.NO_SYNCED_LYRICS,LyricLogic.LookupState.HTTP_ERROR) && !nativeVisible && !attempted && !voiceActive
 
     fun open(context:Context):Boolean=runCatching {
         val target=ComponentName(MelonController.PACKAGE,PLAYER)

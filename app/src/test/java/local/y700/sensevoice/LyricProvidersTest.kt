@@ -1,0 +1,129 @@
+package local.y700.sensevoice
+
+import java.io.IOException
+import org.json.JSONArray
+import org.junit.Assert.*
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk=[34])
+class LyricProvidersTest{
+    private val track=LyricTrack("Demo","Singer","Album",180000,"1")
+    private val bugsSearch="""{"ret_code":0,"list":[{"track_id":99,"track_title":"Demo","artists":[{"artist_nm":"Wrong"}],"album":{"title":"Album"},"len":"03:00"},{"track_id":12,"track_title":"Demo","artists":[{"artist_nm":"Singer"}],"album":{"title":"Album"},"len":"03:00"}]}"""
+    private val neteaseSearch="""{"code":200,"result":{"songs":[{"id":22,"name":"Demo","artists":[{"name":"Singer"}],"album":{"name":"Album"},"duration":180000}]}}"""
+    private val lyricsDbId="01234567-89ab-cdef-0123-456789abcdef"
+    private val compact="""[[[1,1000,300,"Hello "],[1,1300,300,"world"],"translation","romanization"],[[3,2000,500,"Again"],[4,2150,100,"echo"],"translated"]]"""
+    private fun reply(s:String)=LyricProviders.Reply(s)
+
+    @Test fun lrclibMatchStopsAllLaterRequests(){
+        val calls=mutableListOf<String>()
+        val result=LyricProviders({url,_->
+            calls.add(url)
+            reply("""{"trackName":"Demo","artistName":"Singer","albumName":"Album","duration":180,"syncedLyrics":"[00:01]one\n[00:02]two"}""")
+        },{0L},{true}).lookup(track)
+        assertEquals(LyricProviders.Source.LRCLIB,result.source)
+        assertEquals(1,calls.size)
+        assertEquals(listOf("one","two"),result.lines.map{it.words})
+    }
+
+    @Test fun lrclibFailureDoesNotBlockBugsAndWrongArtistIsRejected(){
+        val calls=mutableListOf<String>()
+        val result=LyricProviders({url,_->
+            calls.add(url)
+            when{
+                "lrclib.net" in url->throw IOException("offline")
+                "getSearchList" in url->reply(bugsSearch)
+                url.endsWith("/12")->reply("""{"lyrics":"1.25|one＃2.5|two"}""")
+                else->error("Unexpected URL "+url)
+            }
+        },{0L},{true}).lookup(track)
+        assertTrue(result.hadError)
+        assertEquals(LyricProviders.Source.BUGS,result.source)
+        assertEquals(listOf(1250L,2500L),result.lines.map{it.time})
+        assertFalse(calls.any{it.endsWith("/99")})
+        assertFalse(calls.any{"163.com" in it})
+    }
+
+    @Test fun bugsMissThenNeteaseUsesOriginalLrcAndSkipsTranslation(){
+        val result=LyricProviders({url,_->
+            when{
+                "lrclib.net" in url->null
+                "getSearchList" in url->reply("""{"ret_code":0,"list":[]}""")
+                "/api/search/get" in url->reply(neteaseSearch)
+                "/api/song/lyric" in url->reply("""{"code":200,"lrc":{"lyric":"[00:01]one\n[00:02]two"},"tlyric":{"lyric":"[00:01]translation"}}""")
+                else->error("Unexpected URL "+url)
+            }
+        },{0L},{true}).lookup(track)
+        assertEquals(LyricProviders.Source.NETEASE,result.source)
+        assertEquals(listOf("one","two"),result.lines.map{it.words})
+    }
+
+    @Test fun lyricsDbUsesVerifiedNeteaseIdWhenDirectLyricsAreAbsent(){
+        val calls=mutableListOf<String>()
+        val result=LyricProviders({url,_->
+            calls.add(url)
+            when{
+                "lrclib.net" in url->null
+                "getSearchList" in url->reply("""{"ret_code":0,"list":[]}""")
+                "/api/search/get" in url->reply(neteaseSearch)
+                "/api/song/lyric" in url->reply("""{"code":200,"lrc":{"lyric":"not timed"}}""")
+                "/api/lyrics?" in url&&"platform=netease" in url&&"id=22" in url->reply(compact)
+                else->error("Unexpected URL "+url)
+            }
+        },{0L},{true}).lookup(track)
+        assertEquals(LyricProviders.Source.LYRICSDB,result.source)
+        assertEquals(listOf("Hello world","Again"),result.lines.map{it.words})
+        assertTrue(calls.any{"translation=none" in it})
+    }
+
+    @Test fun fuzzyRequiresMatchingReturnedMetadata(){
+        fun lookup(artist:String)=LyricProviders({url,_->
+            when{
+                "lrclib.net" in url->null
+                "getSearchList" in url->reply("""{"ret_code":0,"list":[]}""")
+                "/api/search/get" in url->reply("""{"code":200,"result":{"songs":[]}}""")
+                "/api/lyrics/fuzzy" in url->LyricProviders.Reply(compact,lyricsDbId,0.99)
+                "/api/tracks/" in url->reply("""{"title":"Demo","artists":["$artist"],"durationMs":180000}""")
+                else->null
+            }
+        },{0L},{true}).lookup(track)
+        assertEquals(LyricProviders.Source.LYRICSDB,lookup("Singer").source)
+        assertNull(lookup("Wrong").source)
+    }
+
+    @Test fun missingAndFailedProvidersCompleteBeforeNativeFallback(){
+        val calls=mutableListOf<String>()
+        val result=LyricProviders({url,_->
+            calls.add(url)
+            throw IOException("offline")
+        },{0L},{true}).lookup(track)
+        assertTrue(result.lines.isEmpty())
+        assertTrue(result.hadError)
+        assertEquals(4,calls.size)
+        assertTrue("lrclib.net" in calls[0])
+        assertTrue("bugs.co.kr" in calls[1])
+        assertTrue("163.com" in calls[2])
+        assertTrue("lyricsdb.kollod.dev" in calls[3])
+    }
+
+    @Test fun cancelPreventsSubmittingOtherProviders(){
+        var active=true
+        var calls=0
+        val result=LyricProviders({_,_->
+            calls++;active=false;null
+        },{0L},{active}).lookup(track)
+        assertTrue(result.lines.isEmpty())
+        assertEquals(1,calls)
+    }
+
+    @Test fun parserKeepsOriginalWordsAndRealTiming(){
+        assertEquals(listOf(LyricLine(1250,"first"),LyricLine(2500,"second")),
+            LyricProviders.parseBugs("1.25|first＃invalid|bad＃2.5|second"))
+        assertEquals(235.0,LyricProviders.bugsDuration("03:55"),0.0)
+        assertEquals(listOf(LyricLine(1000,"Hello world"),LyricLine(2000,"Again")),
+            LyricProviders.parseLyricsDb(JSONArray(compact)))
+    }
+}

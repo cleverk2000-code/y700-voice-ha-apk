@@ -5,7 +5,6 @@ import android.graphics.*
 import android.media.MediaMetadata
 import android.media.session.MediaController
 import android.media.session.PlaybackState
-import android.net.Uri
 import android.os.*
 import android.text.TextPaint
 import android.text.TextUtils
@@ -14,7 +13,6 @@ import android.text.StaticLayout
 import android.util.Log
 import android.view.*
 import okhttp3.*
-import org.json.*
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.Executors
 
@@ -79,16 +77,16 @@ internal class LyricsOverlay(private val context:Context){
                 main.post{
                     if(closed||generation!=id||track!=current)return@post
                     pending=false;request=null
-                    lines=result.getOrDefault(emptyList())
+                    lines=result.getOrNull()?.lines.orEmpty()
                     lookupState=when {
                         lines.isNotEmpty()->LyricLogic.LookupState.MATCHED
-                        result.isSuccess->LyricLogic.LookupState.NO_SYNCED_LYRICS
+                        result.isSuccess&&result.getOrNull()?.hadError!=true->LyricLogic.LookupState.NO_SYNCED_LYRICS
                         else->LyricLogic.LookupState.HTTP_ERROR
                     }
-                    status(if(lines.isNotEmpty())"lookup matched lines="+lines.size else if(result.isSuccess)"lookup no matching synced lyrics" else "lookup error="+result.exceptionOrNull()?.javaClass?.simpleName)
+                    status(if(lines.isNotEmpty())"lookup matched source="+result.getOrNull()?.source?.name+" lines="+lines.size else if(lookupState==LyricLogic.LookupState.NO_SYNCED_LYRICS)"all lyric providers returned no matching synced lyrics" else "all lyric providers exhausted with errors")
                     nextFetch=SystemClock.elapsedRealtime()+when{
                         lines.isNotEmpty()->3600000L
-                        result.isSuccess->900000L
+                        lookupState==LyricLogic.LookupState.NO_SYNCED_LYRICS->900000L
                         else->60000L
                     }
                     cache[current]=Cache(lines,lookupState,nextFetch)
@@ -115,62 +113,30 @@ internal class LyricsOverlay(private val context:Context){
         show(LyricLogic.window(lines,position),transparency,musicVisible,hybrid)
     }
     @Volatile private var activeGeneration=0L
-    private fun fetch(uri:Uri,id:Long):String?{
+    private fun fetch(url:String,id:Long,timeoutMs:Long):LyricProviders.Reply?{
         if(activeGeneration!=id||closed)return null
-        val call=http.newCall(Request.Builder().url(uri.toString()).header("User-Agent","Y700 Slideshow/2.5.2 (personal synchronized lyrics display)").header("Accept","application/json").build())
-        // Cancellation is safe even if the previous call is already complete.
+        val call=http.newCall(Request.Builder().url(url).header("User-Agent","Y700 Slideshow/2.7.22 (https://github.com/cleverk2000-code/y700-voice-ha-apk)").header("Accept","application/json").build())
+        call.timeout().timeout(timeoutMs,TimeUnit.MILLISECONDS)
         synchronized(this){
             if(activeGeneration!=id||closed){call.cancel();return null}
             request=call
         }
         return call.execute().use{r->
-            if(r.code==404)return@use null
-            if(!r.isSuccessful)error("LRCLIB HTTP "+r.code)
+            if(r.code==404||r.code==204)return@use null
+            if(!r.isSuccessful)error("Lyric provider HTTP "+r.code)
             val body=r.body?:return@use null
             val src=body.source()
-            if(src.request(2000001L))error("LRCLIB response too large")
-            src.readUtf8()
+            if(src.request(2000001L))error("Lyric response too large")
+            LyricProviders.Reply(src.readUtf8(),r.header("X-Match-Track-Id"),r.header("X-Match-Score")?.toDoubleOrNull())
         }
     }
-    private fun lookup(t:LyricTrack,id:Long):List<LyricLine>{
-        val pairs=LyricLogic.searchPairs(t)
-        val end=SystemClock.elapsedRealtime()+18000L
-        fun active()=activeGeneration==id&&!closed&&SystemClock.elapsedRealtime()<end
-        fun lines(o:JSONObject):List<LyricLine>{
-            if(!LyricLogic.matches(t,o.optString("trackName"),o.optString("artistName"),o.optDouble("duration",0.0)))return emptyList()
-            return LyricLogic.parse(o.optString("syncedLyrics","")).takeIf{it.size>=2}?:emptyList()
-        }
-        fun best(a:JSONArray):List<LyricLine>{
-            val candidates=(0 until minOf(a.length(),100)).mapNotNull{i->a.optJSONObject(i)}
-                .filter{LyricLogic.matches(t,it.optString("trackName"),it.optString("artistName"),it.optDouble("duration",0.0))}
-                .sortedWith(compareByDescending<JSONObject>{
-                    LyricLogic.matchRank(t,it.optString("trackName"),it.optString("artistName"),it.optDouble("duration",0.0))
-                }.thenByDescending{
-                    val album=LyricLogic.norm(t.album)
-                    album.isNotEmpty()&&album==LyricLogic.norm(it.optString("albumName"))
-                }.thenBy{if(t.duration>0)kotlin.math.abs(it.optDouble("duration",0.0)*1000-t.duration) else 0.0})
-            for(o in candidates){val l=lines(o);if(l.isNotEmpty())return l}
-            return emptyList()
-        }
-        if(pairs.isEmpty())return emptyList()
-        val first=pairs.first()
-        val u=Uri.parse("https://lrclib.net/api/get").buildUpon()
-            .appendQueryParameter("track_name",first.first).appendQueryParameter("artist_name",first.second)
-            .appendQueryParameter("album_name",t.album)
-        if(t.duration>0)u.appendQueryParameter("duration",kotlin.math.round(t.duration/1000.0).toLong().toString())
-        val exact=fetch(u.build(),id)?.let{JSONObject(it)}
-        if(exact!=null){val l=lines(exact);if(l.isNotEmpty())return l}
-        for((title,artist) in pairs){
-            if(!active())throw IllegalStateException("LRCLIB lookup interrupted or timed out")
-            val search=Uri.parse("https://lrclib.net/api/search").buildUpon().appendQueryParameter("track_name",title).appendQueryParameter("artist_name",artist).build()
-            val a=fetch(search,id)?.let{JSONArray(it)}?:continue
-            val l=best(a);if(l.isNotEmpty())return l
-        }
-        if(!active())throw IllegalStateException("LRCLIB lookup interrupted or timed out")
-        val q=Uri.parse("https://lrclib.net/api/search").buildUpon().appendQueryParameter("q",first.first+" "+first.second).build()
-        val a=fetch(q,id)?.let{JSONArray(it)}
-        return if(a==null)emptyList() else best(a)
-    }
+    private fun lookup(t:LyricTrack,id:Long):LyricProviders.Result =
+        LyricProviders(
+            fetch={url,timeout->fetch(url,id,timeout)},
+            now={SystemClock.elapsedRealtime()},
+            active={activeGeneration==id&&!closed},
+            report={Log.i("Y700Lyrics",it)}
+        ).lookup(t)
     private fun geometryLog(value:String){
         if(geometryStatus!=value){geometryStatus=value;Log.i("Y700LyricHybrid",value)}
     }

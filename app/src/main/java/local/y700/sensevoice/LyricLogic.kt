@@ -11,7 +11,7 @@ internal object LyricLogic{
     const val EXTERNAL="external"
     const val NATIVE="native"
     const val HYBRID="hybrid"
-    private const val HYBRID_MIGRATION="melon_lyrics_hybrid_v1"
+    private const val HYBRID_MIGRATION="melon_lyrics_multisource_v1"
     fun mode(p:android.content.SharedPreferences):String {
         if(!p.getBoolean(HYBRID_MIGRATION,false)) {
             p.edit().putString(MODE,HYBRID).putBoolean(HYBRID_MIGRATION,true).apply()
@@ -53,7 +53,8 @@ internal object LyricLogic{
         val keys=names.map(::norm)
         val official=when{
             keys.any{it in setOf("yena","최예나","yena최예나")}->listOf("YENA","최예나")
-            keys.any{it in setOf("iu","아이유","iu아이유")}->listOf("IU","아이유")
+            keys.any{it in setOf("iu","아이유","iu아이유","아이유iu")}->listOf("IU","아이유")
+            keys.any{it in setOf("이문세","李文世","leemoonsae","leemoonse")}->listOf("이문세","李文世","Lee Moon Sae","Lee Moon Se")
             else->emptyList()
         }
         return (official+names).distinctBy(::norm)

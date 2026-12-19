@@ -63,7 +63,7 @@ class LyricLogicTest{
         assertEquals(2,LyricLogic.matchRank(night,"밤 편지","IU",253.0))
         assertEquals(1,LyricLogic.matchRank(night,"Through the Night (밤편지)","IU",253.0))
     }
-    @Test fun opensNativeLyricsOnlyAfterConfirmedLrcMiss(){
+    @Test fun opensNativeLyricsOnlyAfterAllExternalProvidersAreExhausted(){
         fun mayOpen(state:LyricLogic.LookupState,visible:Boolean=false,attempted:Boolean=false,voice:Boolean=false)=
             MelonLyricFallback.shouldOpen(state,visible,attempted,voice)
         val miss=LyricLogic.LookupState.NO_SYNCED_LYRICS
@@ -73,6 +73,7 @@ class LyricLogicTest{
         assertFalse(mayOpen(miss,voice=true))
         assertFalse(mayOpen(LyricLogic.LookupState.WAITING))
         assertFalse(mayOpen(LyricLogic.LookupState.MATCHED))
-        assertFalse(mayOpen(LyricLogic.LookupState.HTTP_ERROR))
+        assertTrue(mayOpen(LyricLogic.LookupState.HTTP_ERROR))
+        assertFalse(mayOpen(LyricLogic.LookupState.HTTP_ERROR,visible=true))
     }
 }
