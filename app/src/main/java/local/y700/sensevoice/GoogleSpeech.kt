@@ -47,6 +47,7 @@ internal class GoogleSpeech(private val context:Context,private val window:Voice
         val done=CountDownLatch(1)
         val finished=AtomicBoolean(false)
         val ended=AtomicBoolean(false)
+        val readyCue=AtomicBoolean(false)
         @Volatile var text:String?=null
         @Volatile var failure:String?=null
         @Volatile var heard=false
@@ -69,7 +70,8 @@ internal class GoogleSpeech(private val context:Context,private val window:Voice
     fun cancel(){val s=current?:return;main.post{finish(s,error="취소됨")}}
     fun recognize(silenceTimeoutMs:Long=0L,alive:()->Boolean):String{
         check(alive()){"취소됨"}
-        cues.start();cues.awaitQuiet()
+        // Drain the previous end/TTS cue before activating the next microphone session.
+        cues.awaitQuiet()
         check(alive()){"취소됨"}
         lastAlternatives=emptyList()
         val s=Session();current=s
@@ -86,7 +88,14 @@ internal class GoogleSpeech(private val context:Context,private val window:Voice
                     }
                 }
                 r.setRecognitionListener(object:RecognitionListener{
-                    override fun onReadyForSpeech(params:Bundle?){if(!s.finished.get()){window.stage("말씀하세요 · 구글 음성인식");s.silence?.ready()}}
+                    override fun onReadyForSpeech(params:Bundle?){
+                        if(s.finished.get()||!s.readyCue.compareAndSet(false,true))return
+                        window.stage("말씀하세요 · 구글 음성인식")
+                        android.util.Log.i("Y700VoiceCue","recognizer_ready")
+                        cues.start(alive={alive()&&!s.finished.get()&&!s.ended.get()}){
+                            main.post{if(!s.finished.get()&&!s.heard&&!s.ended.get())s.silence?.ready()}
+                        }
+                    }
                     override fun onBeginningOfSpeech(){if(!s.finished.get()){s.heard=true;s.silence?.stop();window.stage("듣는 중…")}}
                     override fun onRmsChanged(rmsdB:Float){}
                     override fun onBufferReceived(buffer:ByteArray?){}

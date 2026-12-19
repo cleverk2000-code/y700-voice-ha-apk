@@ -243,7 +243,7 @@ class DirectVoiceActivity:Activity(){
             val app=applicationContext
             Thread({
                 val out=RoutedVoiceAudio(app)
-                try{out.play(VoicePcmCodec.cue(true,120))}finally{out.close()}
+                try{out.playCue(VoicePcmCodec.cue(true,120))}finally{out.close()}
                 handler.post{if(!isFinishing&&!isDestroyed)routeStatus.text=RoutedVoiceAudio.lastRoute}
             },"voice-route-test").start()
         }

@@ -16,6 +16,22 @@ class MelonProbeReceiver:BroadcastReceiver(){
     override fun onReceive(context:Context,intent:Intent){
         if(intent.action!="local.y700.googlevoice.MELON_MEDIA_PROBE")return
         val method=intent.getStringExtra("method")?:return
+        if(method=="voice_cue_status"){
+            Log.i("Y700VoiceCue","mode="+RoutedVoiceAudio.mode(context)+" wake_running="+WakeService.running+" voice_active="+FrameService.voiceActive())
+            return
+        }
+        if(method=="voice_cue_test"){
+            if(FrameService.voiceActive())return
+            val pending=goAsync()
+            Thread({
+                val out=RoutedVoiceAudio(context.applicationContext)
+                try{
+                    val ok=out.playCue(VoicePcmCodec.cue(true,VoiceCues.START_MS)){!FrameService.voiceActive()}
+                    Log.i("Y700VoiceCue","probe_ready played="+ok)
+                }finally{out.close();pending.finish()}
+            },"voice-cue-probe").start()
+            return
+        }
         if(method=="frame_status"){
             val p=prefs(context);val c=MelonController.session(context);val playback=c?.playbackState?.state?:-1
             Log.i("Y700LyricProbe","frame_running="+FrameService.running+" frame_enabled="+PhotoFrameController.enabled(context)+" voice_active="+FrameService.voiceActive()+" mode="+LyricLogic.mode(p)+" show="+p.getBoolean(LyricLogic.SHOW,true)+" accessibility="+(FotooDateService.lyricOverlayContext()!=null)+" session="+(c!=null)+" playback="+playback+" calendar_transparency="+p.getInt(FrameInfoOverlay.CALENDAR_TRANSPARENCY,FrameInfoOverlay.DEFAULT_TRANSPARENCY).coerceIn(0,100))

@@ -3,6 +3,7 @@ package local.y700.sensevoice
 import android.content.Context
 import android.media.*
 import android.os.SystemClock
+import android.util.Log
 
 /** Only routes our own PCM track. Never changes global mode, communication device or BT connection. */
 internal class RoutedVoiceAudio(context:Context){
@@ -40,8 +41,24 @@ internal class RoutedVoiceAudio(context:Context){
             else->null
         }
     }
+    /** Keep cues on the selected device, but try the system's sonification policy first.
+     * Retry the media policy only if no audible samples have been submitted. */
+    @Synchronized fun playCue(pcm:VoicePcm,alive:()->Boolean={true}):Boolean{
+        var submitted=false
+        val mode=mode(c)
+        if(playTrack(pcm,alive,true){submitted=true}){
+            Log.i("Y700VoiceCue","route_ok policy=sonification mode="+mode)
+            return true
+        }
+        if(submitted||!alive()||closed)return false
+        Log.w("Y700VoiceCue","sonification_unavailable mode="+mode+"; retry media policy")
+        return playTrack(pcm,alive,false){submitted=true}.also{
+            Log.i("Y700VoiceCue","media_policy_ok="+it+" mode="+mode)
+        }
+    }
     /** Prime with silent PCM and verify the actual route before sending any audible samples. */
-    @Synchronized fun play(pcm:VoicePcm,alive:()->Boolean={true}):Boolean{
+    @Synchronized fun play(pcm:VoicePcm,alive:()->Boolean={true}):Boolean=playTrack(pcm,alive,false){}
+    private fun playTrack(pcm:VoicePcm,alive:()->Boolean,sonification:Boolean,submitAudible:()->Unit):Boolean{
         if(closed||!alive())return false
         val mode=mode(c)
         var track:AudioTrack?=null
@@ -55,7 +72,9 @@ internal class RoutedVoiceAudio(context:Context){
             val frame=pcm.frameBytes
             val buffer=((maxOf(min,pcm.rate*frame/10)+frame-1)/frame)*frame
             val a=AudioTrack.Builder()
-                .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
+                .setAudioAttributes(AudioAttributes.Builder()
+                    .setUsage(if(sonification)AudioAttributes.USAGE_ASSISTANCE_SONIFICATION else AudioAttributes.USAGE_MEDIA)
+                    .setContentType(if(sonification)AudioAttributes.CONTENT_TYPE_SONIFICATION else AudioAttributes.CONTENT_TYPE_SPEECH).build())
                 .setAudioFormat(AudioFormat.Builder().setSampleRate(pcm.rate).setChannelMask(channel).setEncoding(AudioFormat.ENCODING_PCM_16BIT).build())
                 .setBufferSizeInBytes(buffer).setTransferMode(AudioTrack.MODE_STREAM).build()
             track=a
@@ -71,6 +90,7 @@ internal class RoutedVoiceAudio(context:Context){
                     val n=a.write(data,off,minOf(data.size-off,buffer),AudioTrack.WRITE_NON_BLOCKING)
                     if(n<0)return false
                     if(n==0){Thread.sleep(5);continue}
+                    if(verify)submitAudible()
                     off+=n;written+=n/frame
                 }
                 return off==data.size&&active()
@@ -87,6 +107,12 @@ internal class RoutedVoiceAudio(context:Context){
             if(!active())return false
             if(!routeMatches(mode,actual?.type,target?.id,actual?.id))
                 return failure("출력 경로 불일치 ("+name(actual)+") · 음성 미출력")
+            if(sonification){
+                // A muted/zero system stream is not an audible cue: use the same selected route
+                // under media policy instead, without changing any user's volume.
+                if(am.isStreamMute(AudioManager.STREAM_SYSTEM)||am.getStreamVolume(AudioManager.STREAM_SYSTEM)==0)
+                    return failure("시스템 알림음 음량 0")
+            }
             lastRoute="실제 출력: "+name(actual)
             val deadline=SystemClock.elapsedRealtime()+pcm.frames*1000L/pcm.rate+4000
             if(!put(pcm.data,true,deadline))return failure("음성 출력 중단 또는 경로 변경")

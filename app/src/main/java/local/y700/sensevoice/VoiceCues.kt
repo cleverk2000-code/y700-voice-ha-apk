@@ -1,6 +1,7 @@
 package local.y700.sensevoice
 
 import android.content.Context
+import android.util.Log
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -16,15 +17,19 @@ internal class VoiceCues(context:Context){
     private val worker=Executors.newSingleThreadExecutor()
     @Volatile private var pending:CountDownLatch?=null
     @Volatile private var closed=false
-    @Synchronized private fun play(start:Boolean,duration:Int){
-        if(closed)return
+    @Synchronized private fun play(start:Boolean,duration:Int,alive:()->Boolean={true},complete:()->Unit={}){
+        if(closed){complete();return}
         val done=CountDownLatch(1);pending=done
         try{worker.execute{
-            try{output.play(VoicePcmCodec.cue(start,duration)){!closed}}
-            finally{done.countDown()}
-        }}catch(_:Exception){done.countDown()}
+            val phase=if(start)"ready" else "end"
+            try{
+                val ok=output.playCue(VoicePcmCodec.cue(start,duration)){!closed&&alive()}
+                Log.i("Y700VoiceCue","phase="+phase+" played="+ok)
+            }catch(e:Exception){Log.w("Y700VoiceCue","phase="+phase+" failure="+e.javaClass.simpleName)}
+            finally{done.countDown();complete()}
+        }}catch(_:Exception){done.countDown();complete()}
     }
-    fun start(){play(true,START_MS)}
+    fun start(alive:()->Boolean={true},complete:()->Unit={}){play(true,START_MS,alive,complete)}
     fun end(){play(false,END_MS)}
     fun awaitQuiet(){
         pending?.await(3,TimeUnit.SECONDS)
