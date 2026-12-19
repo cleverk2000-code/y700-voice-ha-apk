@@ -288,6 +288,7 @@ internal class MelonController(private val c:Context){
             if(!alive())return MusicReply("취소했습니다.",false)
             android.util.Log.i(MelonBackground.TAG,"BROWSER_SEARCH verified="+played)
             if(!played)return MusicReply("멜론에서 요청한 곡의 재생을 확인하지 못했습니다.",false)
+            MelonSmallLyrics.remember(song.id,song.title,song.artist,SystemClock.elapsedRealtime())
             if(queue.size>=2){
                 MelonThemeQueue.start(c,queue.map{ThemeTrack(it.id,it.title,it.artist)},label.ifBlank{"음악 검색"})
                 return MusicReply(label.ifBlank{"음악 검색"}+" "+queue.size+"곡을 연속 재생합니다.",true,"keep")
@@ -315,6 +316,7 @@ internal class MelonController(private val c:Context){
                 else MelonBackground.request(c,song.title,song.artist,alive,attempt)
             if(!result.ok)android.util.Log.i(MelonBackground.TAG,"RESOLVE_PLAY ok=false reason="+result.reason)
             if(result.ok){
+                MelonSmallLyrics.remember(song.id,song.title,song.artist,SystemClock.elapsedRealtime())
                 val queue=songs.drop(index).map{ThemeTrack(it.id,it.title,it.artist)}
                 if(queue.size>=2){
                     MelonThemeQueue.start(c,queue,label.ifBlank{"음악 검색"})

@@ -63,4 +63,23 @@ class LyricLogicTest{
         assertEquals(2,LyricLogic.matchRank(night,"밤 편지","IU",253.0))
         assertEquals(1,LyricLogic.matchRank(night,"Through the Night (밤편지)","IU",253.0))
     }
+    @Test fun melonSmallCardReadsOnlyVerifiedPublicLyricMarkup(){
+        val t=LyricTrack("예시곡","예시가수 (Sample)","",180000,"8123456")
+        val html="""<div class="d-plyscheme-info" d-title="예시곡 (Narr. 참여자)" d-writer="예시가수"></div>
+          <div class="lyrics__content">첫 번째<br>두 번째<span hidden>감춤</span><p>세 번째 &amp; 끝</p>
+          <script>ignored</script></div><div>메뉴</div>"""
+        assertEquals(listOf("첫 번째","두 번째","세 번째 & 끝"),MelonSmallLyrics.parse(html,t))
+        assertTrue(MelonSmallLyrics.parse(html,t.copy(artist="다른가수")).isEmpty())
+        assertTrue(MelonSmallLyrics.parse(html,t.copy(title="예시곡 (Live)")).isEmpty())
+        assertTrue(MelonSmallLyrics.parse(html.replace("두 번째","등록된 가사가 없습니다"),t).isEmpty())
+        assertTrue(MelonSmallLyrics.parse(html.replace("lyrics__content"," 다른요소 "),t).isEmpty())
+    }
+    @Test fun melonSmallCardUsesNumericMediaIdOrRecentVerifiedTrack(){
+        val track=LyricTrack("하나","가수","",180000,"not-an-id")
+        MelonSmallLyrics.remember("87654321","하나","가수",10)
+        assertEquals("87654321",MelonSmallLyrics.songId(track,11))
+        assertEquals("123456",MelonSmallLyrics.songId(track.copy(id="123456"),11))
+        assertNull(MelonSmallLyrics.songId(track.copy(title="다른 곡"),11))
+        assertNull(MelonSmallLyrics.songId(track,900_011))
+    }
 }

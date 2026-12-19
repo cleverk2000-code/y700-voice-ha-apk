@@ -385,12 +385,12 @@ class DirectVoiceActivity:Activity(){
         }
         toggle(MelonController.OVERLAY,"재생 중 우측 상단 앨범 · 곡명 · 가수 표시")
         transparency(MelonController.TRANSPARENCY,"음악 · 외부 가사 공통 배경 투명도")
-        toggle(LyricLogic.SHOW,"재생 중 LRC 가사 표시")
+        toggle(LyricLogic.SHOW,"재생 중 가사 표시")
         label("가사 표시 방식")
         val lyricModes=listOf(LyricLogic.HYBRID,LyricLogic.EXTERNAL,LyricLogic.NATIVE)
         target.addView(Spinner(this).apply{
             adapter=ArrayAdapter(this@DirectVoiceActivity,android.R.layout.simple_spinner_dropdown_item,
-                listOf("자동 · LRCLIB 5줄 우선 / 멜론 대체","LRCLIB 외부 서버 · 5줄","멜론 자체 플로팅 가사"))
+                listOf("자동 · LRCLIB 우선 / 작은 멜론 가사 카드","LRCLIB 외부 서버 · 5줄","멜론 자체 플로팅 가사"))
             setSelection(lyricModes.indexOf(LyricLogic.mode(p)).coerceAtLeast(0))
             onItemSelectedListener=object:android.widget.AdapterView.OnItemSelectedListener{
                 override fun onItemSelected(parent:android.widget.AdapterView<*>?,view:android.view.View?,position:Int,id:Long){
@@ -399,6 +399,7 @@ class DirectVoiceActivity:Activity(){
                 override fun onNothingSelected(parent:android.widget.AdapterView<*>?){}
             }
         })
+        label("싱크 가사가 없으면 오른쪽 카드에 멜론 텍스트 가사를 표시합니다. 시간 정보가 없는 가사는 손으로 스크롤할 수 있습니다.")
         val syncLabel=label("외부 가사 싱크 보정 · "+p.getInt(LyricLogic.OFFSET,0)+"ms")
         target.addView(SeekBar(this).apply{
             max=20;progress=(p.getInt(LyricLogic.OFFSET,0)/500+10).coerceIn(0,20)
