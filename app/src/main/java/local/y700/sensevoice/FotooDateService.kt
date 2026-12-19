@@ -15,12 +15,11 @@ import android.os.SystemClock
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import java.util.function.Consumer
-import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.roundToInt
 
 internal data class FotooCaption(val label: String, val anchor: Rect, val dateSizePx: Float)
 
-/** Read Fotoo's visible taken-time view and handle only a pending user's Melon play confirmation. */
+/** Read only Fotoo's visible taken-time view. Never log, retain on disk, or transmit the UI text. */
 class FotooDateService : AccessibilityService() {
     companion object {
         internal const val SHOW_KEY = "frame_photo_location_show"
@@ -37,18 +36,6 @@ class FotooDateService : AccessibilityService() {
         internal fun focusedAppPackage():String?=active?.findFocusedApp()
         internal fun nativeLyricBounds(screenWidth:Int,screenHeight:Int):FotooLayout.Box?=
             active?.findNativeLyrics(screenWidth,screenHeight)
-        internal fun beginMelonPlaybackPrompt(expires:Long,accepted:AtomicBoolean,stillPending:()->Boolean) {
-            val s=active?:return
-            s.main.post{if(active===s&&stillPending())s.beginPrompt(expires,accepted,stillPending)}
-        }
-        internal fun checkMelonPlaybackPrompt(expires:Long) {
-            val s=active?:return
-            s.main.post{if(active===s&&s.pendingPrompt?.expires==expires)s.tryPrompt()}
-        }
-        internal fun endMelonPlaybackPrompt(expires:Long) {
-            val s=active?:return
-            s.main.post{if(s.pendingPrompt?.expires==expires)s.endPrompt()}
-        }
         /** Explicit motion night schedule only; do not attempt an unsecured/keyguard bypass. */
         internal fun requestNightScreenOff():Boolean {
             if(Build.VERSION.SDK_INT<28)return false
@@ -57,49 +44,6 @@ class FotooDateService : AccessibilityService() {
     }
 
     private val main = Handler(Looper.getMainLooper())
-    private data class PendingPrompt(val expires:Long,val accepted:AtomicBoolean,val pending:()->Boolean)
-    private var pendingPrompt:PendingPrompt?=null
-    private var originalPromptPackages:Array<String>?=null
-    private var lastPromptCheck=0L
-    private val restorePrompt=Runnable{endPrompt()}
-    private fun beginPrompt(expires:Long,accepted:AtomicBoolean,stillPending:()->Boolean) {
-        endPrompt()
-        val left=expires-SystemClock.elapsedRealtime()
-        if(left<=0)return
-        pendingPrompt=PendingPrompt(expires,accepted,stillPending)
-        lastPromptCheck=0
-        // Event filtering only; the installed Android accessibility permissions do not change.
-        runCatching {
-            val info=serviceInfo
-            val packages=info.packageNames
-            if(packages!=null&&MelonColdStart.PLAYER_PACKAGE !in packages) {
-                originalPromptPackages=packages.copyOf()
-                info.packageNames=packages+MelonColdStart.PLAYER_PACKAGE
-                serviceInfo=info
-            }
-        }
-        main.postDelayed(restorePrompt,left)
-    }
-    private fun endPrompt() {
-        pendingPrompt=null
-        main.removeCallbacks(restorePrompt)
-        val packages=originalPromptPackages?:return
-        originalPromptPackages=null
-        runCatching {
-            val info=serviceInfo
-            info.packageNames=packages
-            serviceInfo=info
-        }
-    }
-    private fun tryPrompt() {
-        val p=pendingPrompt?:return
-        val now=SystemClock.elapsedRealtime()
-        if(p.accepted.get()||now>=p.expires||!p.pending()||now-lastPromptCheck<125)return
-        lastPromptCheck=now
-        if(runCatching{confirmMelonPlaybackPrompt{p.pending()&&SystemClock.elapsedRealtime()<p.expires}}.getOrDefault(false)) {
-            p.accepted.set(true)
-        }
-    }
     private val scheduledRead = Runnable { readFotooDate() }
     private val em = Paint().apply { textSize = 100f }
     private var text: String? = null
@@ -135,82 +79,6 @@ class FotooDateService : AccessibilityService() {
                 ?.let(::windowPackage)
         }.getOrNull()
     }
-    @Suppress("DEPRECATION")
-    private fun confirmMelonPlaybackPrompt(stillPending:()->Boolean):Boolean {
-        val keyguard=getSystemService(android.app.KeyguardManager::class.java)
-        if(keyguard.isKeyguardLocked)return false
-        val direct=rootInActiveWindow
-        val root=if(direct?.packageName?.toString()==MelonColdStart.PLAYER_PACKAGE)direct else {
-            direct?.recycle()
-            windows.asSequence().filter{it.type==AccessibilityWindowInfo.TYPE_APPLICATION&&(it.isActive||it.isFocused)}
-                .mapNotNull{it.root}
-                .firstOrNull{
-                    if(it.packageName?.toString()==MelonColdStart.PLAYER_PACKAGE)true
-                    else {it.recycle();false}
-                }?:return false
-        }
-        val matches=mutableListOf<AccessibilityNodeInfo>()
-        val queue=java.util.ArrayDeque<AccessibilityNodeInfo>()
-        fun exact(node:AccessibilityNodeInfo,word:String)=
-            node.isVisibleToUser && node.windowId==root.windowId &&
-                node.packageName?.toString()==MelonColdStart.PLAYER_PACKAGE &&
-                (node.text?.toString()?.trim()==word||node.contentDescription?.toString()?.trim()==word)
-        fun find(word:String):AccessibilityNodeInfo?=matches.filter{exact(it,word)}.singleOrNull()
-        fun bounds(node:AccessibilityNodeInfo)=Rect().also(node::getBoundsInScreen)
-        fun label(node:AccessibilityNodeInfo,word:String)=
-            if(node.text?.toString()?.trim()==word)word else node.contentDescription?.toString()
-        try {
-            val pkg=root.packageName?.toString()
-            if(pkg!=MelonColdStart.PLAYER_PACKAGE)return false
-            for(i in 0 until root.childCount)root.getChild(i)?.let(queue::addLast)
-            while(queue.isNotEmpty()&&matches.size<128) {
-                val node=queue.removeFirst()
-                matches.add(node)
-                for(i in 0 until minOf(node.childCount,128))node.getChild(i)?.let(queue::addLast)
-            }
-            if(queue.isNotEmpty())return false
-            val title=find(MelonColdStart.PROMPT_TITLE)?:return false
-            val body=find(MelonColdStart.PROMPT_TEXT)?:return false
-            val cancel=find(MelonColdStart.PROMPT_CANCEL)?:return false
-            val confirm=find(MelonColdStart.PROMPT_CONFIRM)?:return false
-            if(!MelonColdStart.playbackConfirmation(pkg,label(title,MelonColdStart.PROMPT_TITLE),
-                    label(body,MelonColdStart.PROMPT_TEXT),label(cancel,MelonColdStart.PROMPT_CANCEL),
-                    label(confirm,MelonColdStart.PROMPT_CONFIRM)))return false
-            val header=bounds(title)
-            val message=bounds(body)
-            val left=bounds(cancel)
-            val right=bounds(confirm)
-            if(header.isEmpty||message.isEmpty||left.isEmpty||right.isEmpty||
-                header.centerY()>=message.centerY()||message.centerY()>=minOf(left.centerY(),right.centerY())||
-                left.centerX()>=right.centerX()||!confirm.isEnabled||!cancel.isEnabled)return false
-            if(!stillPending())return false
-            var click:AccessibilityNodeInfo?=confirm
-            for(depth in 0..4){
-                val node=click?:break
-                val box=bounds(node)
-                val separate=node.windowId==root.windowId&&node.packageName?.toString()==pkg&&
-                    box.contains(right.centerX(),right.centerY())&&!box.contains(left.centerX(),left.centerY())&&
-                    !box.contains(message.centerX(),message.centerY())
-                if(!separate){
-                    if(depth>0)node.recycle()
-                    break
-                }
-                val supportsClick=node.isClickable||node.actionList.any{it.id==AccessibilityNodeInfo.ACTION_CLICK}
-                if(node.isVisibleToUser&&node.isEnabled&&supportsClick&&stillPending()&&
-                    node.performAction(AccessibilityNodeInfo.ACTION_CLICK)){
-                    if(depth>0)node.recycle()
-                    return true
-                }
-                click=if(depth<4)node.parent else null
-                if(depth>0)node.recycle()
-            }
-            return false
-        } finally {
-            matches.forEach{it.recycle()}
-            queue.forEach{it.recycle()}
-            root.recycle()
-        }
-    }
     private fun findNativeLyrics(screenWidth:Int,screenHeight:Int):FotooLayout.Box? {
         if(active!==this||screenWidth<=0||screenHeight<=0)return null
         return runCatching {
@@ -231,17 +99,12 @@ class FotooDateService : AccessibilityService() {
         }.getOrNull()
     }
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        val pkg=event?.packageName?.toString()
-        if(pkg==MelonColdStart.PLAYER_PACKAGE){
-            if(pendingPrompt!=null)tryPrompt()
-            return
-        }
-        if(pkg!=PACKAGE)return
+        if (event?.packageName?.toString() != PACKAGE) return
         // Coalesce simultaneous slideshow transitions; the regular overlay tick is also a fallback.
         main.removeCallbacks(scheduledRead)
         main.postDelayed(scheduledRead, 60)
     }
-    override fun onInterrupt() { endPrompt(); clear() }
+    override fun onInterrupt() { clear() }
     override fun onDestroy() {
         main.removeCallbacksAndMessages(null)
         if (active === this) { clear(); active = null }

@@ -254,57 +254,46 @@ internal class MelonController(private val c:Context){
         android.util.Log.i(MelonBackground.TAG,"search no unambiguous matching result")
         return emptyList()
     }
-    /** Cold start is not a replacement for the existing background search: it is only
-     * available before Melon has published any authorized MediaSession. */
+    /** Use the same standard transport for the first song only if Melon exposes it.
+     * Never open a confirmation dialog or simulate input. */
     private fun coldStart(song:Song,queue:List<Song>,label:String,timeout:Long,alive:()->Boolean):MusicReply{
-        val uri=MelonColdStart.trackUri(song.id)
-            ?:return MusicReply("멜론 재생용 곡 번호를 확인하지 못했습니다.",false)
-        val frame=VideoReturn.framePackage(c)
-        val fromFrame=VideoReturn.foreground(c)==frame
-        val startedAt=SystemClock.elapsedRealtime()
-        if(!alive())return MusicReply("취소했습니다.",false)
-        val budget=timeout.coerceIn(10000L,12000L)
-        val expires=startedAt+budget
-        val track=ThemeTrack(song.id,song.title,song.artist)
-        val proof=MelonColdStart.Proof()
-        val accepted=java.util.concurrent.atomic.AtomicBoolean(false)
-        val pending=java.util.concurrent.atomic.AtomicBoolean(true)
-        FotooDateService.beginMelonPlaybackPrompt(expires,accepted){pending.get()&&alive()}
-        var nextPromptCheck=startedAt+350L
-        val played=try {
-            if(!open(Intent(Intent.ACTION_VIEW,Uri.parse(uri)).setPackage(PACKAGE))){
-                android.util.Log.i(MelonBackground.TAG,"COLD_START open_rejected")
-                return MusicReply("멜론의 재생 화면을 열지 못했습니다.",false)
+        val query=MelonColdStart.searchQuery(song.title,song.artist)
+            ?:return MusicReply("멜론에서 재생할 곡 정보를 확인하지 못했습니다.",false)
+        val browser=MelonMediaBrowser.open(c,2800,alive)
+            ?:return MusicReply("멜론의 재생 연결이 아직 없습니다. 멜론에서 한 번 재생한 뒤 다시 말씀해 주세요.",false)
+        try {
+            val s=browser.controller
+            if(!alive())return MusicReply("취소했습니다.",false)
+            if(!supports(s,PlaybackState.ACTION_PLAY_FROM_SEARCH)){
+                android.util.Log.i(MelonBackground.TAG,"BROWSER_SEARCH not_available")
+                return MusicReply("멜론의 현재 연결에서 음악 검색 재생을 지원하지 않습니다.",false)
             }
-            waitFor(alive,budget){
-                val now=SystemClock.elapsedRealtime()
-                val active=session(c)
+            val extras=Bundle().apply{
+                putString("android.intent.extra.artist",song.artist)
+                putString("android.intent.extra.title",song.title)
+                putString("android.intent.extra.focus","vnd.android.cursor.item/audio")
+            }
+            val started=SystemClock.elapsedRealtime()
+            try{s.transportControls.playFromSearch(query,extras)}
+            catch(_:Exception){return MusicReply("멜론이 재생 요청을 받아들이지 않았습니다.",false)}
+            val proof=MelonColdStart.Proof()
+            val track=ThemeTrack(song.id,song.title,song.artist)
+            val played=waitFor(alive,timeout.coerceIn(1800L,9000L)){
+                val active=session(c)?:s
                 val state=MelonBackground.snapshot(active)
-                val matched=MelonBackground.matches(track,active)&&state.state==PlaybackState.STATE_PLAYING
-                if(!accepted.get()&&state.state!=PlaybackState.STATE_PLAYING&&now>=nextPromptCheck&&now<expires){
-                    nextPromptCheck=now+320L
-                    FotooDateService.checkMelonPlaybackPrompt(expires)
-                }
-                proof.observe(active?.sessionToken,matched,state.position,state.speed,state.updated,startedAt,now)
+                proof.observe(active.sessionToken,MelonBackground.matches(track,active)&&
+                    state.state==PlaybackState.STATE_PLAYING,state.position,state.speed,state.updated,
+                    started,SystemClock.elapsedRealtime())
             }
-        } finally {
-            pending.set(false)
-            FotooDateService.endMelonPlaybackPrompt(expires)
-        }
-        if(accepted.get())android.util.Log.i(MelonBackground.TAG,"COLD_START playback_prompt_confirmed")
-        if(!alive())return MusicReply("취소했습니다.",false)
-        if(!played){
-            android.util.Log.i(MelonBackground.TAG,"COLD_START not_verified")
-            // Never confirm a different dialog, login, payment, permission or consent.
-            return MusicReply("멜론을 열었지만 요청한 곡의 재생을 확인하지 못했습니다. 멜론 화면을 확인해 주세요.",false)
-        }
-        android.util.Log.i(MelonBackground.TAG,"COLD_START playback_verified")
-        val destination=if(MelonColdStart.shouldRestoreFrame(fromFrame,VideoReturn.foreground(c)==PACKAGE))"frame" else "keep"
-        if(queue.size>=2){
-            MelonThemeQueue.start(c,queue.map{ThemeTrack(it.id,it.title,it.artist)},label.ifBlank{"음악 검색"})
-            return MusicReply(label.ifBlank{"음악 검색"}+" "+queue.size+"곡을 연속 재생합니다.",true,destination)
-        }
-        return MusicReply(song.artist+"의 "+song.title+"을 재생합니다.",true,destination)
+            if(!alive())return MusicReply("취소했습니다.",false)
+            android.util.Log.i(MelonBackground.TAG,"BROWSER_SEARCH verified="+played)
+            if(!played)return MusicReply("멜론에서 요청한 곡의 재생을 확인하지 못했습니다.",false)
+            if(queue.size>=2){
+                MelonThemeQueue.start(c,queue.map{ThemeTrack(it.id,it.title,it.artist)},label.ifBlank{"음악 검색"})
+                return MusicReply(label.ifBlank{"음악 검색"}+" "+queue.size+"곡을 연속 재생합니다.",true,"keep")
+            }
+            return MusicReply(song.artist+"의 "+song.title+"을 재생합니다.",true,"keep")
+        } finally{browser.close()}
     }
     private fun playSongs(list:List<Song>,alive:()->Boolean,timeout:Long,label:String="",verifyTrack:Boolean=false):MusicReply{
         if(list.isEmpty())return MusicReply("멜론에서 일치하는 곡을 찾지 못했습니다.",false,"keep")
