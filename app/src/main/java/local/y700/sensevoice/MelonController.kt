@@ -263,18 +263,19 @@ internal class MelonController(private val c:Context){
         val fromFrame=VideoReturn.foreground(c)==frame
         val startedAt=SystemClock.elapsedRealtime()
         if(!alive())return MusicReply("취소했습니다.",false)
-        if(!open(Intent(Intent.ACTION_VIEW,Uri.parse(uri)).setPackage(PACKAGE))){
-            android.util.Log.i(MelonBackground.TAG,"COLD_START open_rejected")
-            return MusicReply("멜론의 재생 화면을 열지 못했습니다.",false)
-        }
+        val budget=timeout.coerceIn(10000L,12000L)
+        val expires=startedAt+budget
         val track=ThemeTrack(song.id,song.title,song.artist)
         val proof=MelonColdStart.Proof()
         val accepted=java.util.concurrent.atomic.AtomicBoolean(false)
         val pending=java.util.concurrent.atomic.AtomicBoolean(true)
-        val budget=timeout.coerceIn(8500L,11000L)
-        val expires=startedAt+budget
+        FotooDateService.beginMelonPlaybackPrompt(expires,accepted){pending.get()&&alive()}
         var nextPromptCheck=startedAt+350L
         val played=try {
+            if(!open(Intent(Intent.ACTION_VIEW,Uri.parse(uri)).setPackage(PACKAGE))){
+                android.util.Log.i(MelonBackground.TAG,"COLD_START open_rejected")
+                return MusicReply("멜론의 재생 화면을 열지 못했습니다.",false)
+            }
             waitFor(alive,budget){
                 val now=SystemClock.elapsedRealtime()
                 val active=session(c)
@@ -282,13 +283,14 @@ internal class MelonController(private val c:Context){
                 val matched=MelonBackground.matches(track,active)&&state.state==PlaybackState.STATE_PLAYING
                 if(!accepted.get()&&state.state!=PlaybackState.STATE_PLAYING&&now>=nextPromptCheck&&now<expires){
                     nextPromptCheck=now+320L
-                    FotooDateService.checkMelonPlaybackPrompt(minOf(now+300L,expires),accepted){
-                        pending.get()&&alive()
-                    }
+                    FotooDateService.checkMelonPlaybackPrompt(expires)
                 }
                 proof.observe(active?.sessionToken,matched,state.position,state.speed,state.updated,startedAt,now)
             }
-        } finally { pending.set(false) }
+        } finally {
+            pending.set(false)
+            FotooDateService.endMelonPlaybackPrompt(expires)
+        }
         if(accepted.get())android.util.Log.i(MelonBackground.TAG,"COLD_START playback_prompt_confirmed")
         if(!alive())return MusicReply("취소했습니다.",false)
         if(!played){
