@@ -68,9 +68,15 @@ internal class PhotoFrameController(private val context:Context){
         if(!closed&&!VideoReturn.inVideoSession()&&mayShowFrame(enabled(context),busy,power.isInteractive,keyguard.isKeyguardLocked))
             open(prefs(context).getString("frame_package",DEFAULT_FRAME)?:DEFAULT_FRAME)
     }
+    // A screen-on notification is not an instruction to relaunch an already visible frame.
+    private val showFrameOnWake=Runnable{
+        val target=prefs(context).getString("frame_package",DEFAULT_FRAME)?:DEFAULT_FRAME
+        if(NightScreenLogic.canAutoLaunchFrame(NightScreenSchedule.quiet(context),
+                FotooDateService.focusedAppPackage()==target))showFrame.run()
+    }
     private val returnFrame=object:Runnable{
         override fun run(){
-            if(closed||!mayShowFrame(enabled(context),busy,power.isInteractive,keyguard.isKeyguardLocked))return
+            if(closed||NightScreenSchedule.quiet(context)||!mayShowFrame(enabled(context),busy,power.isInteractive,keyguard.isKeyguardLocked))return
             val seconds=prefs(context).getInt("frame_return",60)
             if(seconds<=0)return
             // Usage events are best-effort; never assume an unrelated foreground app is HA.
@@ -99,18 +105,19 @@ internal class PhotoFrameController(private val context:Context){
             when(i.action){
                 Intent.ACTION_SCREEN_OFF->{
                     info.screenOff()
-                    main.removeCallbacks(showFrame);main.removeCallbacks(returnFrame);main.removeCallbacks(showHa)
+                    main.removeCallbacks(showFrame)
+                    main.removeCallbacks(showFrameOnWake);main.removeCallbacks(returnFrame);main.removeCallbacks(showHa)
                 }
                 Intent.ACTION_SCREEN_ON->{
                     info.resume()
-                    main.removeCallbacks(showFrame);main.removeCallbacks(returnFrame)
+                    main.removeCallbacks(showFrameOnWake);main.removeCallbacks(returnFrame)
                     if(busy){main.removeCallbacks(showHa);if(pendingHa)main.postDelayed(showHa,300)}
-                    else main.postDelayed(showFrame,500)
+                    else if(!NightScreenSchedule.quiet(context))main.postDelayed(showFrameOnWake,500)
                 }
                 Intent.ACTION_USER_PRESENT->{
                     info.resume()
                     if(busy&&pendingHa){main.removeCallbacks(showHa);main.post(showHa)}
-                    else if(!busy){main.removeCallbacks(showFrame);main.postDelayed(showFrame,300)}
+                    else if(!busy&&!NightScreenSchedule.quiet(context)){main.removeCallbacks(showFrameOnWake);main.postDelayed(showFrameOnWake,300)}
                 }
             }
         }

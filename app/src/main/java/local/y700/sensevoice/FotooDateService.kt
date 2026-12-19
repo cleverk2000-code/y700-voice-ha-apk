@@ -36,7 +36,7 @@ class FotooDateService : AccessibilityService() {
         internal fun focusedAppPackage():String?=active?.findFocusedApp()
         internal fun nativeLyricBounds(screenWidth:Int,screenHeight:Int,allowWide:Boolean=false):FotooLayout.Box?=
             active?.findNativeLyrics(screenWidth,screenHeight,allowWide)
-        /** Explicit motion night schedule only; do not attempt an unsecured/keyguard bypass. */
+        /** Explicit night schedule only; this is the public accessibility lock action. */
         internal fun requestNightScreenOff():Boolean {
             if(Build.VERSION.SDK_INT<28)return false
             return runCatching{active?.performGlobalAction(AccessibilityService.GLOBAL_ACTION_LOCK_SCREEN)==true}.getOrDefault(false)
@@ -57,6 +57,7 @@ class FotooDateService : AccessibilityService() {
 
     override fun onServiceConnected() {
         active = this
+        NightScreenSchedule.rearm(this)
         runCatching {
             val config=serviceInfo
             if(config.flags and AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS==0) {

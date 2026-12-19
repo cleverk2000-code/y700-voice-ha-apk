@@ -1,6 +1,5 @@
 package local.y700.sensevoice
 
-import java.time.ZonedDateTime
 import kotlin.math.abs
 
 internal object MotionLogic{
@@ -101,37 +100,6 @@ internal object MotionLogic{
         return changed.toDouble()/n
     }
 
-    data class NightOff(val date:String,val at:Long,val expires:Long)
-    class NightOffGate {
-        private data class Setting(val enabled:Boolean,val start:Int,val end:Int,val zone:String,val revision:Long)
-        private data class Observation(val wall:Long,val elapsed:Long,val setting:Setting,val quiet:Boolean)
-        private var last:Observation?=null
-        private var pending:NightOff?=null
-        fun reset(){last=null;pending=null}
-        fun finish(){pending=null}
-        fun observe(now:ZonedDateTime,elapsed:Long,enabled:Boolean,start:Int,end:Int,revision:Long=0L):NightOff? {
-            val a=start.coerceIn(0,1439);val b=end.coerceIn(0,1439)
-            val quiet=enabled&&quiet(now.hour*60+now.minute,a,b)
-            val wall=now.toInstant().toEpochMilli()
-            val setting=Setting(enabled,a,b,now.zone.id,revision)
-            val prior=last
-            last=Observation(wall,elapsed,setting,quiet)
-            if(!quiet||prior==null||prior.setting!=setting||
-                abs((wall-prior.wall)-(elapsed-prior.elapsed))>750L){
-                pending=null
-                return null
-            }
-            if(pending?.let{wall>it.expires}==true)pending=null
-            if(pending==null&&!prior.quiet&&elapsed-prior.elapsed in 1L..2500L){
-                val date=now.toLocalDate()
-                val boundary=date.atTime(a/60,a%60).atZone(now.zone).toInstant().toEpochMilli()
-                if(prior.wall<boundary&&wall-boundary in 0L..2000L){
-                    pending=NightOff(date.toString(),boundary+3000L,boundary+5000L)
-                }
-            }
-            return pending
-        }
-    }
     fun canRefresh(interactive:Boolean,frameForeground:Boolean,sinceRenew:Long,sinceWake:Long)=
         if(interactive)frameForeground&&sinceRenew>=1000L else sinceWake>=3000L
     fun cutoff(sensitivity:Int)=0.23-0.19*sensitivity.coerceIn(1,100)/100.0

@@ -39,6 +39,7 @@ class FrameService:Service(){
     override fun onBind(i:Intent?)=null
     override fun onCreate(){
         super.onCreate()
+        NightScreenSchedule.rearm(this)
         getSystemService(NotificationManager::class.java).createNotificationChannel(
             NotificationChannel("photo_frame","디지털 액자 모드",NotificationManager.IMPORTANCE_LOW))
     }

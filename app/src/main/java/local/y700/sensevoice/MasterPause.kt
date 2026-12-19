@@ -9,7 +9,7 @@ import android.provider.Settings
 
 /** Separate effective state: pausing never edits the user's individual feature preferences. */
 internal object MasterPause {
-    private const val KEY="slideshow_master_paused"
+    internal const val KEY="slideshow_master_paused"
     fun paused(c:Context)=prefs(c).getBoolean(KEY,false)
     internal data class Features(val frame:Boolean,val motion:Boolean,val wake:Boolean)
     internal fun resumePlan(frame:Boolean,motion:Boolean,wake:Boolean,sideKey:Boolean)=Features(frame,motion,wake&&!sideKey)
