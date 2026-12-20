@@ -49,7 +49,7 @@ class DirectVoiceActivity:Activity(){
         voiceStatus.setTextColor(stateColor(WakeService.running))
         motionStatus.text=(if(MotionService.running)"●  " else "○  ")+MotionService.status+
             (if(MotionService.running&&MotionService.status=="움직임 감지 중")" · 변화량 "+MotionService.scorePercent+"%" else "")+
-            (if(!MotionService.running&&prefs(this@DirectVoiceActivity).getBoolean(MotionLogic.ENABLED,false))" · 재시작 대기" else "")
+            (if(!MotionService.running&&prefs(this@DirectVoiceActivity).getBoolean(MotionLogic.ENABLED,false))" · 모션 켜짐, 대기 안 됨" else "")
         motionStatus.setTextColor(stateColor(MotionService.running&&MotionService.status=="움직임 감지 중"))
         handler.postDelayed(this,1000)
     }}

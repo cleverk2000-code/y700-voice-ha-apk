@@ -25,6 +25,21 @@ class MotionLogicTest{
         assertTrue(MotionLogic.canRefresh(false,false,0,3000))
         assertFalse(MotionLogic.canRefresh(false,false,0,2999))
     }
+    @Test fun motionWakeDoesNotDependOnFotooOrAFrameService(){
+        assertEquals(MotionLogic.Wake.WAKE_FRAME,MotionLogic.decide(true,false,false,false,false,0,3000))
+        assertEquals(MotionLogic.Wake.WAKE_FRAME,MotionLogic.decide(true,false,false,false,true,0,3000))
+        assertEquals(MotionLogic.Wake.NONE,MotionLogic.decide(true,false,false,true,false,1000,9000))
+        assertEquals(MotionLogic.Wake.HOLD_FRAME,MotionLogic.decide(true,false,false,true,true,1000,9000))
+    }
+    @Test fun nightPausesUntilMorningButManualOffAndVoiceRemainBlocked(){
+        val night=MotionLogic.quiet(6*60+59,23*60,7*60)
+        val morning=MotionLogic.quiet(7*60,23*60,7*60)
+        assertEquals(MotionLogic.Wake.NONE,MotionLogic.decide(true,night,false,false,false,0,9000))
+        assertEquals(MotionLogic.Wake.WAKE_FRAME,MotionLogic.decide(true,morning,false,false,false,0,9000))
+        assertEquals(MotionLogic.Wake.NONE,MotionLogic.decide(false,morning,false,false,false,0,9000))
+        assertEquals(MotionLogic.Wake.NONE,MotionLogic.decide(true,morning,true,false,false,0,9000))
+        assertEquals(MotionLogic.Wake.NONE,MotionLogic.decide(true,morning,false,false,false,0,2999))
+    }
     @Test fun exposureAndLocalMovement(){
         val old=IntArray(768){80}
         assertEquals(0.0,MotionLogic.score(old,IntArray(768){100},60),0.0001)

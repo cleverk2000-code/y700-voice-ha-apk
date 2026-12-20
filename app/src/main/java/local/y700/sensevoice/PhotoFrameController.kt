@@ -37,6 +37,29 @@ internal class PhotoFrameController(private val context:Context){
             @Suppress("DEPRECATION")
             ops.checkOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS,android.os.Process.myUid(),c.packageName)==AppOpsManager.MODE_ALLOWED
         }catch(_:Exception){false}
+        fun currentFrameForeground(c:Context,target:String?):Boolean {
+            if(target==null)return false
+            FotooDateService.focusedAppPackage()?.let{return it==target}
+            if(target==DEFAULT_FRAME&&FotooDateService.hasActiveFotooWindow())return true
+            if(!usageAllowed(c))return false
+            return runCatching{
+                val now=System.currentTimeMillis()
+                val events=c.getSystemService(UsageStatsManager::class.java)
+                    .queryEvents((now-3600000L).coerceAtLeast(0),now+1)
+                val e=UsageEvents.Event()
+                var pkg:String?=null
+                var cls:String?=null
+                while(events.hasNextEvent()){
+                    events.getNextEvent(e)
+                    when(e.eventType){
+                        UsageEvents.Event.ACTIVITY_RESUMED->{pkg=e.packageName;cls=e.className}
+                        UsageEvents.Event.ACTIVITY_PAUSED,UsageEvents.Event.ACTIVITY_STOPPED->
+                            if(pkg==e.packageName&&cls==e.className){pkg=null;cls=null}
+                    }
+                }
+                pkg==target
+            }.getOrDefault(false)
+        }
         fun mayShowFrame(enabled:Boolean,busy:Boolean,interactive:Boolean,locked:Boolean)=enabled&&!busy&&interactive&&!locked
         fun returnDelay(seconds:Int,elapsed:Long):Long=(seconds*1000L-elapsed).coerceAtLeast(0L)
     }
@@ -69,6 +92,7 @@ internal class PhotoFrameController(private val context:Context){
     }
     // A screen-on notification is not an instruction to relaunch an already visible frame.
     private val showFrameOnWake=Runnable{
+        if(MotionFrameWake.pending())return@Runnable
         val target=prefs(context).getString("frame_package",DEFAULT_FRAME)?:DEFAULT_FRAME
         if(NightScreenLogic.canAutoLaunchFrame(NightScreenSchedule.quiet(context),
                 FotooDateService.focusedAppPackage()==target))showFrame.run()

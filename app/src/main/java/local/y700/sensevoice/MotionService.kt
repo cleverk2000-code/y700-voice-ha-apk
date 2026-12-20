@@ -26,7 +26,10 @@ class MotionService:Service(){
         @Volatile var lastMotion=0L
             private set
         @Volatile private var instance:MotionService?=null
-        internal fun alarmTick(){instance?.let{it.worker.post{it.evaluate()}}}
+        internal fun alarmTick(done:()->Unit):Boolean {
+            val service=instance?:return false
+            return service.worker.post{try{service.evaluate()}finally{done()}}
+        }
         internal fun settingsChanged(){instance?.let{
             it.worker.post{it.resetMotion();it.evaluate()}
         }}
@@ -65,7 +68,8 @@ class MotionService:Service(){
             worker.post{
                 if(i.action==Intent.ACTION_SCREEN_ON||i.action==Intent.ACTION_SCREEN_OFF){
                     resetMotion()
-                    warmUntil=maxOf(warmUntil,SystemClock.elapsedRealtime()+1200L)
+                    val settling=if(i.action==Intent.ACTION_SCREEN_OFF)3000L else 1200L
+                    warmUntil=maxOf(warmUntil,SystemClock.elapsedRealtime()+settling)
                 }
                 evaluate()
             }
@@ -144,8 +148,17 @@ class MotionService:Service(){
         if(!next.isAfter(now))next=next.plusDays(1)
         val at=next.toInstant().toEpochMilli()
         if(alarmAt==at)return
-        alarmAt=at
-        try{alarm.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP,at,alarmIntent())}catch(_:Exception){}
+        val exact=Build.VERSION.SDK_INT<31||alarm.canScheduleExactAlarms()
+        val pending=alarmIntent()
+        // Wake the CPU for the schedule, not the display. Use the permission only if already granted.
+        val armed=runCatching {
+            if(exact)alarm.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP,at,pending)
+            else alarm.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP,at,pending)
+        }.recoverCatching{alarm.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP,at,pending)}
+        if(armed.isSuccess){
+            alarmAt=at
+            Log.i("Y700Motion","MORNING_ARMED atEpochMs="+at)
+        }else recordFault("morning_alarm",armed.exceptionOrNull())
     }
     private fun cancelAlarm(){
         if(alarmAt!=0L){alarmAt=0L;try{alarm.cancel(alarmIntent())}catch(_:Exception){}}
@@ -167,7 +180,7 @@ class MotionService:Service(){
         if(closed)return
         worker.removeCallbacks(tick)
         val p=prefs(this)
-        if(!p.getBoolean(MotionLogic.ENABLED,false)){closeCamera();releaseCpu();releaseDisplay();main.post{stopSelf()};return}
+        if(!p.getBoolean(MotionLogic.ENABLED,false)||MasterPause.paused(this)){closeCamera();releaseCpu();releaseDisplay();main.post{stopSelf()};return}
         if(quietNow()){
             closeCamera();releaseDisplay();releaseCpu()
             report("야간 중지 · 카메라 해제")
@@ -187,8 +200,8 @@ class MotionService:Service(){
         val now=SystemClock.elapsedRealtime()
         if(MotionLogic.stalled(now,lastFrame,session!=null))fail(epoch,"프레임 10초 미수신 · 카메라 재연결")
         if(camera==null&&!opening&&now>=retryAfter)openCamera(back)
-        if(FrameService.voiceActive()||!FrameService.running||
-            (display?.isHeld==true&&power.isInteractive&&SystemClock.elapsedRealtime()-lastWake>4000L&&!isFrameForeground()))releaseDisplay()
+        if(FrameService.voiceActive()||
+            (display?.isHeld==true&&power.isInteractive&&!MotionFrameWake.pending()&&SystemClock.elapsedRealtime()-lastWake>4000L&&!isFrameForeground()))releaseDisplay()
         worker.postDelayed(tick,1000)
     }
     @Suppress("MissingPermission")
@@ -287,48 +300,31 @@ class MotionService:Service(){
     }
     @Suppress("DEPRECATION")
     private fun onMotion(now:Long,hold:Int){
-        if(closed||quietNow()||FrameService.voiceActive()||!FrameService.running)return
+        val p=prefs(this)
         val interactive=power.isInteractive
-        if(interactive){
-            // Also acquire a new bright hold when Fotoo is already visible but the
-            // previous hold expired (including the system's pre-timeout dim state).
-            if(!isFrameForeground()){releaseDisplay();return}
-            if(!MotionLogic.canRefresh(true,true,now-lastRenew,now-lastWake))return
-        }else{
-            if(!MotionLogic.canRefresh(false,false,now-lastRenew,now-lastWake))return
+        val decision=MotionLogic.decide(p.getBoolean(MotionLogic.ENABLED,false)&&!closed&&!MasterPause.paused(this),quietNow(),
+            FrameService.voiceActive(),interactive,interactive&&isFrameForeground(),now-lastRenew,now-lastWake)
+        if(decision==MotionLogic.Wake.NONE)return
+        val wake=decision==MotionLogic.Wake.WAKE_FRAME
+        val request=if(wake){
             lastWake=now
-        }
+            MotionFrameWake.begin()
+        }else null
         try{
             releaseDisplay()
-            val flags=PowerManager.SCREEN_BRIGHT_WAKE_LOCK or PowerManager.ACQUIRE_CAUSES_WAKEUP
+            val flags=PowerManager.SCREEN_BRIGHT_WAKE_LOCK or (if(wake)PowerManager.ACQUIRE_CAUSES_WAKEUP else 0)
             display=power.newWakeLock(flags,"Slideshow:motion-display").apply{setReferenceCounted(false);acquire(hold*1000L)}
             lastRenew=now
-            if(!interactive){
-                val km=getSystemService(KeyguardManager::class.java)
-                if(!km.isKeyguardSecure)main.post{
-                    if(!closed&&!quietNow()&&!FrameService.voiceActive())try{
-                        startActivity(Intent(this,ScreenWakeActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION))
-                    }catch(_:Exception){}
-                }
-            }
-        }catch(_:Exception){releaseDisplay()}
+            if(request!=null)MotionFrameWake.complete(this,request)
+        }catch(e:Exception){
+            if(request!=null)MotionFrameWake.cancel(request)
+            recordFault("motion_display",e)
+            releaseDisplay()
+        }
     }
-    private fun isFrameForeground():Boolean{
-        if(!PhotoFrameController.usageAllowed(this))return false
-        return try{
-            val now=System.currentTimeMillis()
-            val usage=getSystemService(android.app.usage.UsageStatsManager::class.java)
-            val events=usage.queryEvents((now-3600000L).coerceAtLeast(0),now+1)
-            val e=android.app.usage.UsageEvents.Event();var pkg:String?=null;var cls:String?=null
-            while(events.hasNextEvent()){
-                events.getNextEvent(e)
-                when(e.eventType){
-                    android.app.usage.UsageEvents.Event.ACTIVITY_RESUMED->{pkg=e.packageName;cls=e.className}
-                    android.app.usage.UsageEvents.Event.ACTIVITY_PAUSED,android.app.usage.UsageEvents.Event.ACTIVITY_STOPPED->if(pkg==e.packageName&&cls==e.className){pkg=null;cls=null}
-                }
-            }
-            pkg!=null&&pkg==prefs(this).getString("frame_package",PhotoFrameController.DEFAULT_FRAME)
-        }catch(_:Exception){false}
+    private fun isFrameForeground():Boolean {
+        val target=prefs(this).getString("frame_package",PhotoFrameController.DEFAULT_FRAME)
+        return PhotoFrameController.currentFrameForeground(this,target)
     }
     private fun resetMotion(){
         previous=null;previousAt=0L;consecutive=0;lastSample=0L;scorePercent=0
@@ -352,5 +348,8 @@ class MotionService:Service(){
     }
 }
 class MotionScheduleReceiver:BroadcastReceiver(){
-    override fun onReceive(context:Context,intent:Intent){MotionService.alarmTick()}
+    override fun onReceive(context:Context,intent:Intent){
+        val result=goAsync()
+        if(!MotionService.alarmTick{result.finish()})result.finish()
+    }
 }
