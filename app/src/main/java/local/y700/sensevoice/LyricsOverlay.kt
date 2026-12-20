@@ -119,7 +119,7 @@ internal class LyricsOverlay(private val context:Context){
     @Volatile private var activeGeneration=0L
     private fun fetch(url:String,id:Long,timeoutMs:Long):LyricProviders.Reply?{
         if(activeGeneration!=id||closed)return null
-        val call=http.newCall(Request.Builder().url(url).header("User-Agent","Y700 Slideshow/2.7.30 (https://github.com/cleverk2000-code/y700-voice-ha-apk)").header("Accept","application/json").build())
+        val call=http.newCall(Request.Builder().url(url).header("User-Agent","Y700 Slideshow/2.7.31 (https://github.com/cleverk2000-code/y700-voice-ha-apk)").header("Accept","application/json").build())
         call.timeout().timeout(timeoutMs,TimeUnit.MILLISECONDS)
         synchronized(this){
             if(activeGeneration!=id||closed){call.cancel();return null}
@@ -133,6 +133,12 @@ internal class LyricsOverlay(private val context:Context){
             if(src.request(2000001L))error("Lyric response too large")
             LyricProviders.Reply(src.readUtf8(),r.header("X-Match-Track-Id"),r.header("X-Match-Score")?.toDoubleOrNull())
         }
+    }
+    // A fresh instance lets the permission-gated diagnostic use the same provider chain,
+    // without creating a window, altering playback, or reading or writing the overlay cache.
+    internal fun checkSelectedTrack(controller:MediaController):LyricProviders.Result?{
+        val trackInfo=read(controller)?:return null
+        return lookup(trackInfo,activeGeneration)
     }
     private fun lookup(t:LyricTrack,id:Long):LyricProviders.Result =
         LyricProviders(

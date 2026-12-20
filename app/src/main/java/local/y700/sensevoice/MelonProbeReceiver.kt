@@ -37,6 +37,28 @@ class MelonProbeReceiver:BroadcastReceiver(){
             Log.i("Y700LyricProbe","frame_running="+FrameService.running+" frame_enabled="+PhotoFrameController.enabled(context)+" voice_active="+FrameService.voiceActive()+" mode="+LyricLogic.mode(p)+" show="+p.getBoolean(LyricLogic.SHOW,true)+" accessibility="+(FotooDateService.lyricOverlayContext()!=null)+" session="+(c!=null)+" playback="+playback+" calendar_transparency="+p.getInt(FrameInfoOverlay.CALENDAR_TRANSPARENCY,FrameInfoOverlay.DEFAULT_TRANSPARENCY).coerceIn(0,100))
             return
         }
+        if(method=="check_current_lyrics"){
+            if(!MelonController.enabled(context)||!MelonController.access(context)||
+                MasterPause.paused(context)||FrameService.voiceActive())return
+            val session=MelonController.session(context)?:return
+            if(!busy.compareAndSet(false,true))return
+            val pending=goAsync()
+            val app=context.applicationContext
+            Thread({
+                try{
+                    val lookup=LyricsOverlay(app)
+                    try{
+                        val result=lookup.checkSelectedTrack(session)
+                        Log.i("Y700LyricProbe","direct_source="+(result?.source?.name?:"NONE")+
+                            " rows="+(result?.lines?.size?:0)+" error="+(result?.hadError?:true)+
+                            " instrumental="+(result?.instrumental?:false))
+                    }finally{lookup.close()}
+                }catch(e:Exception){
+                    Log.w("Y700LyricProbe","direct_failure="+e.javaClass.simpleName)
+                }finally{busy.set(false);pending.finish()}
+            },"current-lyrics-check").start()
+            return
+        }
         if(method=="frame_open"){
             Log.i("Y700LyricProbe","frame_open_requested="+FrameService.frameForProbe())
             return
