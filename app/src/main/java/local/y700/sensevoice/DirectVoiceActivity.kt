@@ -396,7 +396,7 @@ class DirectVoiceActivity:Activity(){
         val lyricModes=listOf(LyricLogic.HYBRID,LyricLogic.EXTERNAL,LyricLogic.NATIVE)
         target.addView(Spinner(this).apply{
             adapter=ArrayAdapter(this@DirectVoiceActivity,android.R.layout.simple_spinner_dropdown_item,
-                listOf("자동 · LRCLIB 우선 / 없으면 멜론 가사 열기","LRCLIB 외부 서버 · 5줄","멜론 자체 플로팅 가사"))
+                listOf("자동 · LRC 5줄 우선 / 기존 멜론 플로팅 유지","LRCLIB 외부 서버 · 5줄","멜론 자체 플로팅 가사"))
             setSelection(lyricModes.indexOf(LyricLogic.mode(p)).coerceAtLeast(0))
             onItemSelectedListener=object:android.widget.AdapterView.OnItemSelectedListener{
                 override fun onItemSelected(parent:android.widget.AdapterView<*>?,view:android.view.View?,position:Int,id:Long){
@@ -422,7 +422,7 @@ class DirectVoiceActivity:Activity(){
             try{startActivity(packageManager.getLaunchIntentForPackage(MelonController.PACKAGE)?:throw IllegalStateException())}
             catch(_:Exception){toast("멜론 앱을 먼저 설치하세요.")}
         }
-        label("자동 모드: 멜론 자체 플로팅 가사를 켜 둡니다. LRCLIB 5줄이 확보되면 불투명 가사창으로 멜론 가사를 가리고, 없으면 LRC 창을 제거합니다. 기존 접근성 서비스가 멜론 창 위치만 확인하며, 멜론 권한이나 설정을 변경하지 않습니다. 외부 가사 전용에서는 기존 투명도를 사용합니다.")
+        label("자동 모드에서는 Fotoo 위에 싱크 가사를 5줄로 표시합니다. 가사를 찾지 못하거나 조회에 실패하면 멜론을 열지 않고 사진과 음악 정보를 유지합니다. 이미 켜 둔 멜론 플로팅 가사는 그대로 표시됩니다.")
         toggle(MelonController.DUCK,"음성 인식 및 응답 중 음악 일시정지")
         label("멜론 앱 설치 및 로그인 후 사용하세요. 가사 보여 줘 / 가사 꺼 명령은 LRC 가사 표시를 제어합니다. 멜론 자체 플로팅은 멜론 앱 설정을 사용합니다.")
         label("기존 SenseVoice 앱과 HA Companion 호출어 감지는 먼저 중지하세요. 기본 디지털 어시스턴트 지정 시 재부팅 후 서비스 복구를 시도합니다.")

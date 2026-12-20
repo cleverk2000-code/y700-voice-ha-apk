@@ -70,6 +70,14 @@ jobs:
           FILE=app/src/main/java/local/y700/sensevoice/MelonBackground.kt
           grep -Fq 'val methods=listOf("structured","plain","title_first")' "$FILE"
           if grep -Eq 'playFromMediaId|preferId' "$FILE" app/src/main/java/local/y700/sensevoice/MelonController.kt; then exit 1; fi
+      - name: Prevent automatic lyric lookups from launching the player
+        run: |
+          src=app/src/main/java/local/y700/sensevoice
+          if grep -nE 'MELON_LYRIC_START_ACTION|MusicBrowserActivity' "$src"/*.kt ||
+             grep -nE 'startActivity|playerIntent|sessionActivity' "$src"/*Lyric*.kt; then
+            echo "Lyrics must stay on the photo frame"
+            exit 1
+          fi
       - name: Prepare pinned compact Melon lookup dictionaries
         run: bash scripts/prepare-melon-assets.sh
       - name: Restore verified Robolectric runtime cache

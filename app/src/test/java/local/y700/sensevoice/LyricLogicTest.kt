@@ -63,18 +63,11 @@ class LyricLogicTest{
         assertEquals(2,LyricLogic.matchRank(night,"밤 편지","IU",253.0))
         assertEquals(1,LyricLogic.matchRank(night,"Through the Night (밤편지)","IU",253.0))
     }
-    @Test fun opensNativeLyricsOnlyAfterAllExternalProvidersAreExhausted(){
-        fun mayOpen(state:LyricLogic.LookupState,visible:Boolean=false,attempted:Boolean=false,voice:Boolean=false)=
-            MelonLyricFallback.shouldOpen(state,visible,attempted,voice)
-        val miss=LyricLogic.LookupState.NO_SYNCED_LYRICS
-        assertTrue(mayOpen(miss))
-        assertFalse(mayOpen(miss,visible=true))
-        assertFalse(mayOpen(miss,attempted=true))
-        assertFalse(mayOpen(miss,voice=true))
-        assertFalse(mayOpen(LyricLogic.LookupState.WAITING))
-        assertFalse(mayOpen(LyricLogic.LookupState.MATCHED))
-        assertFalse(mayOpen(LyricLogic.LookupState.INSTRUMENTAL))
-        assertTrue(mayOpen(LyricLogic.LookupState.HTTP_ERROR))
-        assertFalse(mayOpen(LyricLogic.LookupState.HTTP_ERROR,visible=true))
+    @Test fun hybridKeepsExistingFloatingLyricsOnMissOrError(){
+        for(state in listOf(LyricLogic.LookupState.NO_SYNCED_LYRICS,LyricLogic.LookupState.HTTP_ERROR)){
+            for(visible in listOf(false,true)){
+                assertTrue(LyricLogic.nativeStatus(state,visible).endsWith("native visible=$visible"))
+            }
+        }
     }
 }
