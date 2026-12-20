@@ -126,4 +126,50 @@ class LyricProvidersTest{
         assertEquals(listOf(LyricLine(1000,"Hello world"),LyricLine(2000,"Again")),
             LyricProviders.parseLyricsDb(JSONArray(compact)))
     }
+
+    @Test fun neteaseInstrumentalNoticeWithCreditsStopsFallbackForExactRecording(){
+        val calls=mutableListOf<String>()
+        val jazz=LyricTrack("Autumn Leaves","Eddie Higgins Trio","Essential Standards Best",180000,"1")
+        val result=LyricProviders({url,_->
+            calls.add(url)
+            when{
+                "lrclib.net" in url->null
+                "getSearchList" in url->reply("""{"ret_code":0,"list":[]}""")
+                "/api/search/get" in url->reply("""{"code":200,"result":{"songs":[{"id":22,"name":"Autumn Leaves","artists":[{"name":"Eddie Higgins Trio"}],"duration":180000}]}}""")
+                "/api/song/lyric" in url->reply("""{"code":200,"lrc":{"lyric":"[00:01]作曲 : J Kosma\n[00:02]纯音乐，请欣赏"}}""")
+                else->error("Unexpected lower-priority fetch")
+            }
+        },{0L},{true}).lookup(jazz)
+        assertEquals(LyricProviders.Source.NETEASE,result.source)
+        assertTrue(result.instrumental)
+        assertTrue(result.lines.isEmpty())
+        assertFalse(calls.any{"lyricsdb" in it})
+    }
+
+    @Test fun explicitLrclibFlagRequiresMatchingRecording(){
+        fun lookup(artist:String,seconds:Int,duration:Long)=LyricProviders({url,_->
+            if("/api/get?" in url)reply("""{"trackName":"Demo","artistName":"$artist","duration":$seconds,"instrumental":true}""") else null
+        },{0L},{true}).lookup(track.copy(duration=duration))
+        assertTrue(lookup("Singer",180,180000).instrumental)
+        assertFalse(lookup("Wrong",180,180000).instrumental)
+        assertFalse(lookup("Singer",200,180000).instrumental)
+        assertFalse(lookup("Singer",180,0).instrumental)
+    }
+
+    @Test fun realChineseLyricsSurviveAnInstrumentalInterlude(){
+        val result=LyricProviders({url,_->
+            if("/api/get?" in url)reply("""{"trackName":"Demo","artistName":"Singer","duration":180,"syncedLyrics":"[00:01]作曲：小明\n[00:02]純音樂，請欣賞\n[00:03]窗外的雨慢慢落下\n[00:04]我們一起走回家"}""") else null
+        },{0L},{true}).lookup(track)
+        assertFalse(result.instrumental)
+        assertEquals(listOf("窗外的雨慢慢落下","我們一起走回家"),result.lines.map{it.words})
+    }
+
+    @Test fun onlyExplicitCurrentRecordingTitleTagCanSkipProviderSearch(){
+        var calls=0
+        val engine=LyricProviders({_,_->calls++;null},{0L},{true})
+        assertTrue(engine.lookup(track.copy(title="Demo (Inst.)")).instrumental)
+        assertEquals(0,calls)
+        assertFalse(engine.lookup(track.copy(title="Instrumental Love")).instrumental)
+        assertTrue(calls>0)
+    }
 }

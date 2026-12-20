@@ -68,7 +68,7 @@ internal class LyricsOverlay(private val context:Context){
                 lines=cached.lines;lookupState=cached.state;nextFetch=cached.expires
             }
         }
-        if(lines.isEmpty()&&!pending&&SystemClock.elapsedRealtime()>=nextFetch){
+        if(lookupState!=LyricLogic.LookupState.INSTRUMENTAL&&lines.isEmpty()&&!pending&&SystemClock.elapsedRealtime()>=nextFetch){
             pending=true;lookupState=LyricLogic.LookupState.WAITING
             status("lookup started")
             val id=generation
@@ -80,12 +80,18 @@ internal class LyricsOverlay(private val context:Context){
                     lines=result.getOrNull()?.lines.orEmpty()
                     lookupState=when {
                         lines.isNotEmpty()->LyricLogic.LookupState.MATCHED
+                        result.getOrNull()?.instrumental==true->LyricLogic.LookupState.INSTRUMENTAL
                         result.isSuccess&&result.getOrNull()?.hadError!=true->LyricLogic.LookupState.NO_SYNCED_LYRICS
                         else->LyricLogic.LookupState.HTTP_ERROR
                     }
-                    status(if(lines.isNotEmpty())"lookup matched source="+result.getOrNull()?.source?.name+" lines="+lines.size else if(lookupState==LyricLogic.LookupState.NO_SYNCED_LYRICS)"all lyric providers returned no matching synced lyrics" else "all lyric providers exhausted with errors")
+                    status(when(lookupState){
+                        LyricLogic.LookupState.MATCHED->"lookup matched source="+result.getOrNull()?.source?.name+" lines="+lines.size
+                        LyricLogic.LookupState.INSTRUMENTAL->"instrumental lyrics hidden source="+(result.getOrNull()?.source?.name?:"TRACK_TITLE")
+                        LyricLogic.LookupState.NO_SYNCED_LYRICS->"all lyric providers returned no matching synced lyrics"
+                        else->"all lyric providers exhausted with errors"
+                    })
                     nextFetch=SystemClock.elapsedRealtime()+when{
-                        lines.isNotEmpty()->3600000L
+                        lines.isNotEmpty()||lookupState==LyricLogic.LookupState.INSTRUMENTAL->3600000L
                         lookupState==LyricLogic.LookupState.NO_SYNCED_LYRICS->900000L
                         else->60000L
                     }
@@ -95,6 +101,7 @@ internal class LyricsOverlay(private val context:Context){
         }
         if(lines.isEmpty()){
             hideWindow()
+            if(lookupState==LyricLogic.LookupState.INSTRUMENTAL)return
             if(hybrid){
                 val box=if(Build.VERSION.SDK_INT>=30)wm.currentWindowMetrics.bounds else null
                 val metrics=context.resources.displayMetrics

@@ -16,14 +16,17 @@ internal class LyricProviders(
 ){
     data class Reply(val body:String,val matchId:String?=null,val matchScore:Double?=null)
     enum class Source(val budget:Long){ LRCLIB(9000), BUGS(10000), NETEASE(8500), LYRICSDB(10000) }
-    data class Result(val lines:List<LyricLine>,val source:Source?,val hadError:Boolean)
-    private data class Candidate(val id:String,val rank:Int,val albumMatches:Boolean,val delta:Double)
+    data class Result(val lines:List<LyricLine>,val source:Source?,val hadError:Boolean,val instrumental:Boolean=false)
+    private data class Candidate(val id:String,val rank:Int,val albumMatches:Boolean,val delta:Double,val exactRecording:Boolean)
     private var deadline=0L
-    private var neteaseId:String?=null
+    private var neteaseMatch:Candidate?=null
+    private var instrumental=false
     private var error=false
 
     fun lookup(t:LyricTrack):Result {
-        error=false;neteaseId=null
+        error=false;neteaseMatch=null;instrumental=false
+        if(active()&&InstrumentalLyrics.titledInstrumental(t.title))
+            return Result(emptyList(),null,false,instrumental=true)
         for(source in Source.entries){
             if(!active())return Result(emptyList(),null,error)
             deadline=now()+source.budget
@@ -40,6 +43,10 @@ internal class LyricProviders(
                 emptyList()
             }
             if(!active())return Result(emptyList(),null,error)
+            if(instrumental){
+                report("provider="+source.name+" confirmed instrumental")
+                return Result(emptyList(),source,error,instrumental=true)
+            }
             if(lines.isNotEmpty()){
                 report("provider="+source.name+" matched lines="+lines.size)
                 return Result(lines,source,error)
@@ -69,13 +76,20 @@ internal class LyricProviders(
         if(t.duration>0&&lines.last().time>t.duration+5000)return emptyList()
         return lines
     }
+    private fun eligible(t:LyricTrack,rank:Int,seconds:Double)=
+        rank==2&&t.duration>0L&&seconds.isFinite()&&seconds>0.0&&abs(seconds*1000-t.duration)<=5000
+    private fun usable(t:LyricTrack,rows:List<LyricLine>,exact:Boolean,explicit:Boolean=false):List<LyricLine>{
+        val payload=InstrumentalLyrics.classify(rows,explicit)
+        if(exact&&payload.instrumental)instrumental=true
+        return valid(t,payload.lines)
+    }
     private fun candidate(t:LyricTrack,id:String,title:String,artists:List<String>,album:String,seconds:Double):Candidate?{
         if(!id.matches(Regex("[0-9]+")))return null
         val rank=artists.maxOfOrNull{LyricLogic.matchRank(t,title,it,seconds)}?:0
         if(rank==0)return null
         val albumMatches=t.album.isNotBlank()&&LyricLogic.norm(t.album)==LyricLogic.norm(album)
         val delta=if(t.duration>0&&seconds.isFinite())abs(seconds*1000-t.duration)else 0.0
-        return Candidate(id,rank,albumMatches,delta)
+        return Candidate(id,rank,albumMatches,delta,eligible(t,rank,seconds))
     }
     private fun ranked(candidates:List<Candidate>)=candidates.distinctBy{it.id}
         .sortedWith(compareByDescending<Candidate>{it.rank}.thenByDescending{it.albumMatches}.thenBy{it.delta})
@@ -84,15 +98,17 @@ internal class LyricProviders(
         val pairs=LyricLogic.searchPairs(t)
         if(pairs.isEmpty())return emptyList()
         fun lines(o:JSONObject):List<LyricLine>{
-            if(!LyricLogic.matches(t,o.optString("trackName"),o.optString("artistName"),o.optDouble("duration",0.0)))return emptyList()
-            return valid(t,LyricLogic.parse(o.optString("syncedLyrics","")))
+            val seconds=o.optDouble("duration",0.0)
+            val rank=LyricLogic.matchRank(t,o.optString("trackName"),o.optString("artistName"),seconds)
+            if(rank==0)return emptyList()
+            return usable(t,LyricLogic.parse(o.optString("syncedLyrics","")),eligible(t,rank,seconds),o.optBoolean("instrumental",false))
         }
         fun best(a:JSONArray):List<LyricLine>{
             val candidates=objects(a).filter{LyricLogic.matches(t,it.optString("trackName"),it.optString("artistName"),it.optDouble("duration",0.0))}
                 .sortedWith(compareByDescending<JSONObject>{ LyricLogic.matchRank(t,it.optString("trackName"),it.optString("artistName"),it.optDouble("duration",0.0)) }
                     .thenByDescending{ t.album.isNotBlank()&&LyricLogic.norm(t.album)==LyricLogic.norm(it.optString("albumName")) }
                     .thenBy{if(t.duration>0)abs(it.optDouble("duration",0.0)*1000-t.duration)else 0.0})
-            for(o in candidates){val l=lines(o);if(l.isNotEmpty())return l}
+            for(o in candidates){val l=lines(o);if(l.isNotEmpty()||instrumental)return l}
             return emptyList()
         }
         val first=pairs.first()
@@ -100,12 +116,12 @@ internal class LyricProviders(
         if(t.album.isNotBlank())params.add("album_name" to t.album)
         if(t.duration>0)params.add("duration" to (t.duration/1000.0).roundToLong().toString())
         get("https://lrclib.net/api/get",*params.toTypedArray())?.let{
-            val l=lines(JSONObject(it.body));if(l.isNotEmpty())return l
+            val l=lines(JSONObject(it.body));if(l.isNotEmpty()||instrumental)return l
         }
         for((title,artist) in pairs){
             if(now()>=deadline)throw IOException("LRCLIB budget expired")
             val reply=get("https://lrclib.net/api/search","track_name" to title,"artist_name" to artist)?:continue
-            val l=best(JSONArray(reply.body));if(l.isNotEmpty())return l
+            val l=best(JSONArray(reply.body));if(l.isNotEmpty()||instrumental)return l
         }
         val reply=get("https://lrclib.net/api/search","q" to (first.first+" "+first.second))?:return emptyList()
         return best(JSONArray(reply.body))
@@ -129,8 +145,8 @@ internal class LyricProviders(
             for(c in list.take(4)){
                 if(!tried.add(c.id))continue
                 val lyric=get("https://music.bugs.co.kr/player/lyrics/T/"+c.id)?:continue
-                val l=valid(t,parseBugs(JSONObject(lyric.body).optString("lyrics")))
-                if(l.isNotEmpty())return l
+                val l=usable(t,parseBugs(JSONObject(lyric.body).optString("lyrics")),c.exactRecording)
+                if(l.isNotEmpty()||instrumental)return l
             }
         }
         return emptyList()
@@ -154,12 +170,12 @@ internal class LyricProviders(
             })
             for(c in list.take(4)){
                 if(!tried.add(c.id))continue
-                if(neteaseId==null)neteaseId=c.id
+                if(neteaseMatch==null||c.exactRecording&&neteaseMatch?.exactRecording!=true)neteaseMatch=c
                 val response=get("https://music.163.com/api/song/lyric","os" to "pc","id" to c.id,"lv" to "-1","tv" to "-1")?:continue
                 val rootLyric=JSONObject(response.body)
                 if(rootLyric.optInt("code",200)!=200)continue
-                val l=valid(t,LyricLogic.parse(rootLyric.optJSONObject("lrc")?.optString("lyric").orEmpty()))
-                if(l.isNotEmpty())return l
+                val l=usable(t,LyricLogic.parse(rootLyric.optJSONObject("lrc")?.optString("lyric").orEmpty()),c.exactRecording)
+                if(l.isNotEmpty()||instrumental)return l
             }
         }
         return emptyList()
@@ -170,12 +186,12 @@ internal class LyricProviders(
         val format=arrayOf("format" to "json","translation" to "none","pronunciation" to "none")
         fun decode(reply:Reply):List<LyricLine>{
             if(!reply.body.trimStart().startsWith("["))return emptyList() // unsynced object
-            return valid(t,parseLyricsDb(JSONArray(reply.body)))
+            return parseLyricsDb(JSONArray(reply.body))
         }
         // A NetEase recording previously verified against Melon metadata is safer than fuzzy matching.
-        neteaseId?.let{id->
-            val response=get(base+"/lyrics","platform" to "netease","id" to id,*format)
-            if(response!=null){val l=decode(response);if(l.isNotEmpty())return l}
+        neteaseMatch?.let{match->
+            val response=get(base+"/lyrics","platform" to "netease","id" to match.id,*format)
+            if(response!=null){val l=usable(t,decode(response),match.exactRecording);if(l.isNotEmpty()||instrumental)return l}
         }
         for((title,artist) in LyricLogic.searchPairs(t).take(4)){
             val params=mutableListOf("title" to title,"artist" to artist)
@@ -188,10 +204,14 @@ internal class LyricProviders(
             val id=response.matchId?.takeIf{it.matches(Regex("[0-9a-fA-F-]{36}"))}?:continue
             if((response.matchScore?:0.0)<0.8)continue
             val meta=get(base+"/tracks/"+id)?.let{JSONObject(it.body)}?:continue
-            val verified=strings(meta.optJSONArray("artists")).any{
-                LyricLogic.matches(t,meta.optString("title"),it,meta.optDouble("durationMs",0.0)/1000.0)
+            val seconds=meta.optDouble("durationMs",0.0)/1000.0
+            val rank=strings(meta.optJSONArray("artists")).maxOfOrNull{
+                LyricLogic.matchRank(t,meta.optString("title"),it,seconds)
+            }?:0
+            if(rank>0){
+                val verified=usable(t,l,eligible(t,rank,seconds))
+                if(verified.isNotEmpty()||instrumental)return verified
             }
-            if(verified)return l
         }
         return emptyList()
     }

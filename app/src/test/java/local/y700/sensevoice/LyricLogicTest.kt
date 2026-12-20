@@ -73,6 +73,7 @@ class LyricLogicTest{
         assertFalse(mayOpen(miss,voice=true))
         assertFalse(mayOpen(LyricLogic.LookupState.WAITING))
         assertFalse(mayOpen(LyricLogic.LookupState.MATCHED))
+        assertFalse(mayOpen(LyricLogic.LookupState.INSTRUMENTAL))
         assertTrue(mayOpen(LyricLogic.LookupState.HTTP_ERROR))
         assertFalse(mayOpen(LyricLogic.LookupState.HTTP_ERROR,visible=true))
     }
