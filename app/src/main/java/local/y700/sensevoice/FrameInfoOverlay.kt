@@ -17,7 +17,7 @@ import java.util.Locale
 import java.util.concurrent.Executors
 
 /** One non-touchable overlay window. Only visible while the Fotoo package is foreground. */
-internal class FrameInfoOverlay(private val context:Context){
+internal class FrameInfoOverlay(private val context:Context,private val automaticFrame:()->Boolean={true}){
     companion object{
         const val WEATHER_KEY="frame_weather_show"
         const val CALENDAR_KEY="frame_calendar_show"
@@ -36,6 +36,7 @@ internal class FrameInfoOverlay(private val context:Context){
                 WindowManager.LayoutParams.FLAG_FULLSCREEN,
             PixelFormat.TRANSLUCENT).apply{
             gravity=Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+            title="Slideshow:FotooInfo"
             alpha=0.8f
             if(Build.VERSION.SDK_INT>=30)setFitInsetsTypes(0)
         }
@@ -121,19 +122,22 @@ internal class FrameInfoOverlay(private val context:Context){
     private var nextFetch=0L
     private var weatherKey=""
     private var lyricConfig=""
+    private var followTransitionUntil=0L
     private val poll=object:Runnable{
         override fun run(){
             if(closed)return
             tick()
-            if(power.isInteractive)main.postDelayed(this,600)
+            if(power.isInteractive&&(automaticFrame()||observedForeground==PhotoFrameController.DEFAULT_FRAME||
+                SystemClock.elapsedRealtime()<followTransitionUntil))main.postDelayed(this,600)
         }
     }
     fun resume(){
         if(closed)return
         main.removeCallbacks(poll)
+        followTransitionUntil=SystemClock.elapsedRealtime()+3_000L
         if(power.isInteractive)main.post(poll)
     }
-    fun screenOff(){main.removeCallbacks(poll);foreground=null;foregroundActivity=null;observedForeground=null;observedActivity=null;scanAt=0;eventAt=0;foregroundSince=0L;gate("screen off");hide()}
+    fun screenOff(){main.removeCallbacks(poll);followTransitionUntil=0L;foreground=null;foregroundActivity=null;observedForeground=null;observedActivity=null;scanAt=0;eventAt=0;foregroundSince=0L;gate("screen off");hide()}
     fun suspendForVoice(){suspended=true;foregroundSince=0L;hide()}
     fun voiceEnded(){suspended=false;resume()}
     private fun foregroundPackage():String?{
@@ -168,20 +172,21 @@ internal class FrameInfoOverlay(private val context:Context){
         val locked=keyguard.isKeyguardLocked
         val focused=if(allowed&&interactive&&!locked)FotooDateService.focusedAppPackage() else null
         val fromUsage=if(allowed&&interactive&&!locked)foregroundPackage() else null
-        val pkg=overlayForeground(focused,fromUsage)
+        val activeFotoo=focused==null&&allowed&&interactive&&!locked&&FotooDateService.hasActiveFotooWindow()
+        val pkg=FotooOverlayPolicy.foreground(focused,activeFotoo,fromUsage,PhotoFrameController.DEFAULT_FRAME)
         val activity=if(focused==null&&pkg!=null)foregroundActivity else null
         if(pkg!=observedForeground||activity!=observedActivity){
             observedForeground=pkg;observedActivity=activity
             foregroundSince=SystemClock.elapsedRealtime()
             hide()
         }
-        if(!suspended&&power.isInteractive&&!keyguard.isKeyguardLocked&&VideoReturn.inVideoSession()){
+        if(automaticFrame()&&!suspended&&power.isInteractive&&!keyguard.isKeyguardLocked&&VideoReturn.inVideoSession()){
             if(VideoReturn.observe(pkg,VideoReturn.isHome(context,pkg),context.packageName)){
                 VideoReturn.goFrame(context)
                 hide();return
             }
         }
-        val frameEnabled=PhotoFrameController.enabled(context)
+        val frameEnabled=FrameOverlayHost.enabled(context)
         if(!shouldShow(frameEnabled,suspended,interactive,locked,allowed,pkg)){
             gate(when {
                 !frameEnabled->"frame disabled"
@@ -196,7 +201,11 @@ internal class FrameInfoOverlay(private val context:Context){
         // Let the playback activity finish its own immersive transition before attaching.
         if(foregroundSince==0L)foregroundSince=SystemClock.elapsedRealtime()
         if(!readyToAttach(SystemClock.elapsedRealtime()-foregroundSince)){gate("Fotoo settling");return}
-        gate(if(focused!=null)"Fotoo via focused window" else "Fotoo via usage event")
+        gate(when {
+            focused!=null->"Fotoo via focused window"
+            activeFotoo->"Fotoo via active window"
+            else->"Fotoo via usage event"
+        })
         showGear()
         FotooDateService.refresh()
         location.update(FotooDateService.caption)

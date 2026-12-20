@@ -129,6 +129,12 @@ class DirectVoiceActivity:Activity(){
         frameStatus=label("○  준비",16f)
         label("화면 켜짐 → Fotoo  ·  음성 호출 → HA")
         controls({stopFrame()},{restartFrame()})
+        target.addView(Switch(this).apply {
+            text="Fotoo를 직접 열 때도 오버레이 표시";setTextColor(fg)
+            isChecked=p.getBoolean(FotooOverlayPolicy.DIRECT_KEY,true)
+            setOnCheckedChangeListener{_,on->p.edit().putBoolean(FotooOverlayPolicy.DIRECT_KEY,on).apply();FrameOverlayHost.refresh()}
+        })
+        label("직접 실행 연동은 기존 ‘Slideshow 촬영 장소’ 접근성이 필요합니다. 액자·음성·카메라 서비스는 별개입니다.")
         target.addView(styledButton("Fotoo 바로 실행",true){openFotoo()},LinearLayout.LayoutParams(-1,-2).apply{topMargin=dp(8)})
         label("두 모드는 독립 실행됩니다. 액자 모드를 중지해도 음성 감지는 유지되며, 음성 감지를 중지해도 액자는 유지됩니다.")
         section("카메라 움직임 감지")

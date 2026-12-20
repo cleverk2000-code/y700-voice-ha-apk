@@ -19,12 +19,14 @@ class FrameService:Service(){
         @Synchronized internal fun frameForProbe():Boolean { val c=controller?:return false;c.requestFrameForProbe();return true }
         @Synchronized fun voiceBegin(){
             inVoice=true
+            FrameOverlayHost.voiceBegin()
             controller?.beginVoice()
         }
         @Synchronized fun voiceDestination(destination:String){controller?.voiceDestination(destination)}
         @Synchronized fun voiceFinish(){
             if(!inVoice)return
             inVoice=false
+            FrameOverlayHost.voiceFinish()
             controller?.finishVoice()
         }
         @Synchronized private fun attach(c:PhotoFrameController){

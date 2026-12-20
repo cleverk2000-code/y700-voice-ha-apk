@@ -41,7 +41,6 @@ internal class PhotoFrameController(private val context:Context){
         fun returnDelay(seconds:Int,elapsed:Long):Long=(seconds*1000L-elapsed).coerceAtLeast(0L)
     }
     private val main=Handler(Looper.getMainLooper())
-    private val info=FrameInfoOverlay(context)
     private val power=context.getSystemService(PowerManager::class.java)
     private val keyguard=context.getSystemService(KeyguardManager::class.java)
     @Volatile private var busy=false
@@ -104,18 +103,18 @@ internal class PhotoFrameController(private val context:Context){
         override fun onReceive(c:Context,i:Intent){
             when(i.action){
                 Intent.ACTION_SCREEN_OFF->{
-                    info.screenOff()
+                    FrameOverlayHost.screenOff()
                     main.removeCallbacks(showFrame)
                     main.removeCallbacks(showFrameOnWake);main.removeCallbacks(returnFrame);main.removeCallbacks(showHa)
                 }
                 Intent.ACTION_SCREEN_ON->{
-                    info.resume()
+                    FrameOverlayHost.refresh()
                     main.removeCallbacks(showFrameOnWake);main.removeCallbacks(returnFrame)
                     if(busy){main.removeCallbacks(showHa);if(pendingHa)main.postDelayed(showHa,300)}
                     else if(!NightScreenSchedule.quiet(context))main.postDelayed(showFrameOnWake,500)
                 }
                 Intent.ACTION_USER_PRESENT->{
-                    info.resume()
+                    FrameOverlayHost.refresh()
                     if(busy&&pendingHa){main.removeCallbacks(showHa);main.post(showHa)}
                     else if(!busy&&!NightScreenSchedule.quiet(context)){main.removeCallbacks(showFrameOnWake);main.postDelayed(showFrameOnWake,300)}
                 }
@@ -138,7 +137,7 @@ internal class PhotoFrameController(private val context:Context){
             if(Build.VERSION.SDK_INT>=33)context.registerReceiver(receiver,filter,Context.RECEIVER_NOT_EXPORTED)
             else @Suppress("DEPRECATION") context.registerReceiver(receiver,filter)
             registered=true
-            info.resume()
+            FrameOverlayHost.attachFrame(context,this)
         }catch(_:Exception){}
     }
     // Called on the wake thread before screenWake or any recognition starts.
@@ -150,7 +149,6 @@ internal class PhotoFrameController(private val context:Context){
         main.post{
             if(closed||!busy||generation.get()!=session)return@post
             main.removeCallbacks(showFrame);main.removeCallbacks(returnFrame);main.removeCallbacks(showHa)
-            info.suspendForVoice()
             pendingHa=destination=="ha"
             voiceDeadline=SystemClock.elapsedRealtime()+5000
             if(pendingHa)main.postDelayed(showHa,100)
@@ -173,7 +171,6 @@ internal class PhotoFrameController(private val context:Context){
         main.post{
             if(closed||!busy||generation.get()!=session)return@post
             busy=false;pendingHa=false;main.removeCallbacks(showHa)
-            info.voiceEnded()
             main.removeCallbacks(returnFrame)
             finishedAt=System.currentTimeMillis();lastInteraction=finishedAt
             val seconds=prefs(context).getInt("frame_return",60)
@@ -186,7 +183,7 @@ internal class PhotoFrameController(private val context:Context){
     fun close(){
         closed=true;busy=false
         main.removeCallbacksAndMessages(null)
-        info.close()
+        FrameOverlayHost.detachFrame(this)
         if(registered){try{context.unregisterReceiver(receiver)}catch(_:Exception){};registered=false}
     }
 }

@@ -15,6 +15,7 @@ internal object MasterPause {
     internal fun resumePlan(frame:Boolean,motion:Boolean,wake:Boolean,sideKey:Boolean)=Features(frame,motion,wake&&!sideKey)
     fun setFromSettings(c:Context,on:Boolean) {
         if(!prefs(c).edit().putBoolean(KEY,on).commit())return
+        FrameOverlayHost.refresh()
         if(on){
             for(service in listOf(WakeService::class.java,MotionService::class.java,FrameService::class.java)) {
                 runCatching { c.stopService(Intent(c,service)) }

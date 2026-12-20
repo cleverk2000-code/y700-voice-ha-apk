@@ -13,6 +13,10 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.view.accessibility.AccessibilityEvent
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.view.accessibility.AccessibilityNodeInfo
 import java.util.function.Consumer
 import kotlin.math.roundToInt
@@ -34,6 +38,7 @@ class FotooDateService : AccessibilityService() {
         internal fun lyricOverlayContext():FotooDateService?=active
         /** A real focused application window can outlive a missing/stale UsageEvents transition. */
         internal fun focusedAppPackage():String?=active?.findFocusedApp()
+        internal fun hasActiveFotooWindow():Boolean=active?.activeFotooRoot()==true
         internal fun nativeLyricBounds(screenWidth:Int,screenHeight:Int,allowWide:Boolean=false):FotooLayout.Box?=
             active?.findNativeLyrics(screenWidth,screenHeight,allowWide)
         /** Explicit night schedule only; this is the public accessibility lock action. */
@@ -45,6 +50,14 @@ class FotooDateService : AccessibilityService() {
 
     private val main = Handler(Looper.getMainLooper())
     private val scheduledRead = Runnable { readFotooDate() }
+    private var overlayReceiverRegistered=false
+    private val overlayScreen=object:BroadcastReceiver(){
+        override fun onReceive(context:Context,intent:Intent) {
+            if(active!==this@FotooDateService)return
+            if(intent.action==Intent.ACTION_SCREEN_OFF)FrameOverlayHost.screenOff()
+            else FrameOverlayHost.refresh()
+        }
+    }
     private val em = Paint().apply { textSize = 100f }
     private var text: String? = null
     private var bounds = Rect()
@@ -58,6 +71,15 @@ class FotooDateService : AccessibilityService() {
     override fun onServiceConnected() {
         active = this
         NightScreenSchedule.rearm(this)
+        FrameOverlayHost.attachAccessibility(this,this)
+        if(!overlayReceiverRegistered)runCatching {
+            val filter=IntentFilter().apply{
+                addAction(Intent.ACTION_SCREEN_ON);addAction(Intent.ACTION_SCREEN_OFF);addAction(Intent.ACTION_USER_PRESENT)
+            }
+            if(Build.VERSION.SDK_INT>=33)registerReceiver(overlayScreen,filter,Context.RECEIVER_NOT_EXPORTED)
+            else @Suppress("DEPRECATION") registerReceiver(overlayScreen,filter)
+            overlayReceiverRegistered=true
+        }
         runCatching {
             val config=serviceInfo
             if(config.flags and AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS==0) {
@@ -70,6 +92,11 @@ class FotooDateService : AccessibilityService() {
     private fun windowPackage(window:AccessibilityWindowInfo):String? {
         val root=window.root?:return null
         return try{root.packageName?.toString()}finally{root.recycle()}
+    }
+    @Suppress("DEPRECATION")
+    private fun activeFotooRoot():Boolean {
+        val root=runCatching{rootInActiveWindow}.getOrNull()?:return false
+        return try { root.packageName?.toString()==PACKAGE } finally { root.recycle() }
     }
     private fun findFocusedApp():String? {
         if(active!==this)return null
@@ -105,6 +132,7 @@ class FotooDateService : AccessibilityService() {
     }
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event?.packageName?.toString() != PACKAGE) return
+        if(event.eventType==AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED)FrameOverlayHost.refresh()
         // Coalesce simultaneous slideshow transitions; the regular overlay tick is also a fallback.
         main.removeCallbacks(scheduledRead)
         main.postDelayed(scheduledRead, 60)
@@ -112,6 +140,8 @@ class FotooDateService : AccessibilityService() {
     override fun onInterrupt() { clear() }
     override fun onDestroy() {
         main.removeCallbacksAndMessages(null)
+        if(overlayReceiverRegistered)runCatching{unregisterReceiver(overlayScreen)}
+        FrameOverlayHost.detachAccessibility(this)
         if (active === this) { clear(); active = null }
         super.onDestroy()
     }
@@ -135,7 +165,7 @@ class FotooDateService : AccessibilityService() {
 
     private fun readFotooDate() {
         if (active !== this) return
-        if (!PhotoFrameController.enabled(this) || !prefs(this).getBoolean(SHOW_KEY, true)) { clear(); return }
+        if (!FrameOverlayHost.enabled(this) || !prefs(this).getBoolean(SHOW_KEY, true)) { clear(); return }
         val root = runCatching { rootInActiveWindow }.getOrNull()
         if (root == null || root.packageName?.toString() != PACKAGE) { clear(); return }
         val node = runCatching { root.findAccessibilityNodeInfosByViewId(DATE_ID) }.getOrNull()
