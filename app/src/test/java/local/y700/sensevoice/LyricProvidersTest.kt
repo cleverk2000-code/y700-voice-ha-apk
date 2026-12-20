@@ -172,4 +172,93 @@ class LyricProvidersTest{
         assertFalse(engine.lookup(track.copy(title="Instrumental Love")).instrumental)
         assertTrue(calls>0)
     }
+    @Test fun temporarySearchAndDownloadFailuresRetryOnlyThatStep(){
+        var search=0
+        var downloads=0
+        val trace=mutableListOf<String>()
+        val result=LyricProviders({url,_->
+            when{
+                "lrclib.net" in url->null
+                "getSearchList" in url->{
+                    if(++search==1)throw java.net.SocketException("connection reset")
+                    reply(bugsSearch)
+                }
+                url.endsWith("/12")->{
+                    if(++downloads==1)throw java.io.EOFException()
+                    reply("""{"lyrics":"1.2|first＃3|second"}""")
+                }
+                else->throw AssertionError("unexpected provider")
+            }
+        },{0L},{true},{trace.add(it)}).lookup(track)
+        assertEquals(LyricProviders.Source.BUGS,result.source)
+        assertEquals(2,search)
+        assertEquals(2,downloads)
+        assertEquals(2,trace.count{"retry=true" in it})
+        assertFalse(result.hadError)
+    }
+
+    @Test fun noRetryOnThrottlingCancellationOrExpiredBudget(){
+        var attempts=0
+        val throttled=LyricProviders({url,_->
+            if("lrclib.net" in url){attempts++;throw LyricProviders.HttpFailure(429)}
+            null
+        },{0L},{true}).lookup(track)
+        assertTrue(throttled.hadError)
+        assertEquals(1,attempts)
+        var live=true
+        var cancelled=0
+        LyricProviders({_,_->cancelled++;live=false;throw java.net.SocketException()},{0L},{live}).lookup(track)
+        assertEquals(1,cancelled)
+        var clock=0L
+        var spent=0
+        LyricProviders({url,_->
+            if("getSearchList" in url){
+                spent++
+                clock+=LyricProviders.Source.BUGS.budget
+                throw java.net.SocketTimeoutException()
+            }
+            null
+        },{clock},{true}).lookup(track)
+        assertEquals(1,spent)
+    }
+
+    @Test fun failedDownloadCanUseAnotherVerifiedCandidate(){
+        val duplicate=bugsSearch.replace("99,","7,").replace("Wrong","Singer")
+        var attempts=0
+        val r=LyricProviders({url,_->
+            when{
+                "getSearchList" in url->reply(duplicate)
+                url.endsWith("/7")->{attempts++;throw LyricProviders.HttpFailure(503)}
+                url.endsWith("/12")->reply("""{"lyrics":"2|a#3|b"}""")
+                else->null
+            }
+        },{0L},{true}).lookup(track)
+        assertEquals(2,attempts)
+        assertEquals(LyricProviders.Source.BUGS,r.source)
+    }
+
+    @Test fun compactTitleFindsLyricsButRequiresVerifiedArtistAndLength(){
+        val t=track.copy(title="Demo (Feat. Guest)",artist="가수 (Singer)")
+        val r=LyricProviders({url,_->
+            when{
+                "query=Demo&" in url->reply(bugsSearch)
+                url.endsWith("/12")->reply("""{"lyrics":"1|a#2|b"}""")
+                else->null
+            }
+        },{0L},{true}).lookup(t)
+        assertEquals(LyricProviders.Source.BUGS,r.source)
+    }
+
+    @Test fun lyricsDbCanOmitAlbumButNeverBypassMetadataChecks(){
+        fun lookup(score:Double)=LyricProviders({url,_->
+            when{
+                "/lyrics/fuzzy" in url&&"album=" !in url->LyricProviders.Reply(compact,lyricsDbId,score)
+                "/tracks/" in url->reply("""{"title":"Demo","artists":["Singer"],"durationMs":180000}""")
+                else->null
+            }
+        },{0L},{true}).lookup(track)
+        assertEquals(LyricProviders.Source.LYRICSDB,lookup(0.92).source)
+        assertNull(lookup(Double.NaN).source)
+        assertNull(lookup(0.1).source)
+    }
 }

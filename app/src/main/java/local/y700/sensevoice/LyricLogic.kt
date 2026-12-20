@@ -1,6 +1,7 @@
 package local.y700.sensevoice
 
 import java.util.Locale
+import java.text.Normalizer
 
 internal data class LyricLine(val time:Long,val words:String)
 internal data class LyricTrack(val title:String,val artist:String,val album:String,val duration:Long,val id:String)
@@ -46,19 +47,42 @@ internal object LyricLogic{
         val current=low-1
         return List(5){i->lines.getOrNull(current+i-2)?.words.orEmpty()}
     }
-    fun norm(s:String)=s.lowercase(Locale.ROOT).replace(Regex("[^\\p{L}\\p{N}]"),"")
-    fun artistNames(s:String):List<String>{
-        val raw=s.trim()
-        val parts=Regex("^(.+?)\\s*\\(([^()]+)\\)\\s*$").matchEntire(raw)
-        val names=(listOf(raw)+if(parts!=null)listOf(parts.groupValues[1].trim(),parts.groupValues[2].trim())else emptyList()).filter{it.isNotBlank()}
-        val keys=names.map(::norm)
-        val official=when{
-            keys.any{it in setOf("yena","최예나","yena최예나")}->listOf("YENA","최예나")
-            keys.any{it in setOf("iu","아이유","iu아이유","아이유iu")}->listOf("IU","아이유")
-            keys.any{it in setOf("이문세","李文世","leemoonsae","leemoonse")}->listOf("이문세","李文世","Lee Moon Sae","Lee Moon Se")
-            else->emptyList()
+    private fun clean(s:String)=Normalizer.normalize(s,Normalizer.Form.NFKC).trim()
+    private val punctuation=Regex("[^\\p{L}\\p{N}]")
+    fun norm(s:String)=clean(s).lowercase(Locale.ROOT).replace(punctuation,"")
+
+    // Only transliterate a complete sequence of letter names, never a substring.
+    private val alphabet="에이 비 씨 디 이 에프 지 에이치 아이 제이 케이 엘 엠 엔 오 피 큐 알 에스 티 유 브이 더블유 엑스 와이 제트".split(' ')
+    private fun initials(s:String):String?{
+        if(s.length !in 3..24||s.any{it !in '가'..'힣'})return null
+        val parsed=arrayOfNulls<String>(s.length+1)
+        parsed[s.length]=""
+        for(i in s.indices.reversed()){
+            for((index,name) in alphabet.withIndex()){
+                if(!s.startsWith(name,i))continue
+                val rest=parsed[i+name.length]?:continue
+                parsed[i]=('A'+index).toString()+rest
+                break
+            }
         }
-        return (official+names).distinctBy(::norm)
+        return parsed[0]?.takeIf{it.length in 2..8}
+    }
+    fun artistNames(s:String):List<String>{
+        val raw=clean(s)
+        val names=mutableListOf(raw)
+        val split=bilingualTitle.matchEntire(raw)
+        if(split!=null){
+            val left=split.groupValues[1].trim()
+            val right=split.groupValues[2].trim()
+            val first=singleScript(left)
+            val second=singleScript(right)
+            if(first!=null&&second!=null&&first!=second&&!versionLabel.containsMatchIn(right)){
+                names.add(left)
+                names.add(right)
+            }
+        }
+        initials(norm(raw))?.let{names.add(it)}
+        return names.filter{norm(it).isNotEmpty()}.distinctBy(::norm)
     }
     // Use only alternate spellings actually present in a provider's metadata.
     // An arbitrary subtitle or version label is not a translation.
@@ -70,15 +94,30 @@ internal object LyricLogic{
     private fun singleScript(text:String):Character.UnicodeScript? =
         text.filter{it.isLetter()}.map{Character.UnicodeScript.of(it.code)}.distinct().singleOrNull()
     private fun titleParts(raw:String):List<String>{
-        val title=raw.trim()
+        val title=clean(raw)
+        if(creditedBase(title)!=null)return listOf(title)
         val parts=bilingualTitle.matchEntire(title)?.groupValues?.drop(1)?.map{it.trim()}?:return listOf(title)
         val scripts=parts.map(::singleScript).toSet()
         return if(scripts==setOf(Character.UnicodeScript.HANGUL,Character.UnicodeScript.LATIN)&&
             parts.none{versionLabel.containsMatchIn(it)}) listOf(title)+parts else listOf(title)
     }
+    // A credit is useful for discovery, but cannot override an edition or another credit.
+    private val credit=Regex("""(?i)^(.+?)\s*[(\[]\s*(?:feat(?:uring)?|ft|narr(?:ation)?|prod(?:uced by)?)\.?\s+([^()\[\]]+)[)\]]$""")
+    private fun creditedBase(s:String):String?{
+        val parts=credit.matchEntire(clean(s))?:return null
+        return parts.groupValues[1].trim().takeUnless{versionLabel.containsMatchIn(parts.groupValues[2])}
+    }
     fun searchPairs(t:LyricTrack):List<Pair<String,String>>{
-        val titles=titleParts(t.title).filter{norm(it).isNotEmpty()}.distinctBy(::norm)
-        return titles.flatMap{title->artistNames(t.artist).map{artist->title to artist}}.distinct().take(6)
+        val titles=(titleParts(clean(t.title))+listOfNotNull(creditedBase(t.title)))
+            .filter{norm(it).isNotEmpty()}.distinctBy(::norm)
+        val names=artistNames(t.artist)
+        if(titles.isEmpty()||names.isEmpty())return emptyList()
+        // Interleave alternate scripts and title forms so that one cannot crowd out the other.
+        val primary=names.getOrNull(1)?:names.first()
+        val pairs=linkedSetOf(titles.first() to names.first())
+        for(title in titles)pairs.add(title to primary)
+        for(artist in names.asReversed())for(title in titles.asReversed())pairs.add(title to artist)
+        return pairs.take(6)
     }
     fun matchRank(t:LyricTrack,title:String,artist:String,durationSeconds:Double):Int{
         val artists=artistNames(artist).map(::norm).filter{it.isNotEmpty()}.toSet()
@@ -89,6 +128,14 @@ internal object LyricLogic{
         val full=norm(t.title)
         if(full.isNotEmpty()&&full==norm(title))return 2
         if(!durationMatches)return 0
+        val left=creditedBase(t.title)
+        val right=creditedBase(title)
+        if(left!=null||right!=null){
+            if(left!=null&&right!=null)return 0
+            val base=norm(left?:right?:return 0)
+            val plain=if(left==null)full else norm(title)
+            return if(base.isNotEmpty()&&base==plain&&kotlin.math.abs(durationSeconds*1000-t.duration)<=2000)1 else 0
+        }
         val observed=titleParts(t.title).map(::norm).toSet()
         val candidate=titleParts(title).map(::norm).toSet()
         // Where both sides are bilingual, do not accept conflicting translations.

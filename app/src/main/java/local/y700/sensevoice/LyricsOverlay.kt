@@ -94,7 +94,9 @@ internal class LyricsOverlay(private val context:Context){
                         lookupState==LyricLogic.LookupState.NO_SYNCED_LYRICS->900000L
                         else->60000L
                     }
-                    cache[current]=Cache(lines,lookupState,nextFetch)
+                    // Keep only validated results in the existing process-local cache.
+                    if(lines.isNotEmpty()||lookupState==LyricLogic.LookupState.INSTRUMENTAL)
+                        cache[current]=Cache(lines,lookupState,nextFetch)
                 }
             }
         }
@@ -117,7 +119,7 @@ internal class LyricsOverlay(private val context:Context){
     @Volatile private var activeGeneration=0L
     private fun fetch(url:String,id:Long,timeoutMs:Long):LyricProviders.Reply?{
         if(activeGeneration!=id||closed)return null
-        val call=http.newCall(Request.Builder().url(url).header("User-Agent","Y700 Slideshow/2.7.23 (https://github.com/cleverk2000-code/y700-voice-ha-apk)").header("Accept","application/json").build())
+        val call=http.newCall(Request.Builder().url(url).header("User-Agent","Y700 Slideshow/2.7.30 (https://github.com/cleverk2000-code/y700-voice-ha-apk)").header("Accept","application/json").build())
         call.timeout().timeout(timeoutMs,TimeUnit.MILLISECONDS)
         synchronized(this){
             if(activeGeneration!=id||closed){call.cancel();return null}
@@ -125,7 +127,7 @@ internal class LyricsOverlay(private val context:Context){
         }
         return call.execute().use{r->
             if(r.code==404||r.code==204)return@use null
-            if(!r.isSuccessful)error("Lyric provider HTTP "+r.code)
+            if(!r.isSuccessful)throw LyricProviders.HttpFailure(r.code,r.header("Retry-After")!=null)
             val body=r.body?:return@use null
             val src=body.source()
             if(src.request(2000001L))error("Lyric response too large")

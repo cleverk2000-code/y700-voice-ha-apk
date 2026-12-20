@@ -70,4 +70,20 @@ class LyricLogicTest{
             }
         }
     }
+    @Test fun metadataControlsAliasAndCreditMatching(){
+        val t=LyricTrack("새벽 (Narr. 손님)","새이름（New Name）","첫 앨범",195000,"")
+        val pairs=LyricLogic.searchPairs(t)
+        assertTrue(pairs.contains("새벽" to "새이름"))
+        assertTrue(pairs.contains("새벽" to "New Name"))
+        assertEquals(2,LyricLogic.matchRank(t,t.title,"New Name",195.0))
+        assertEquals(1,LyricLogic.matchRank(t,"새벽","새이름",196.0))
+        assertFalse(LyricLogic.matches(t,"새벽","새이름",198.0))
+        assertFalse(LyricLogic.matches(t,"새벽 (Narr. 다른사람)","새이름",195.0))
+        assertFalse(LyricLogic.matches(t,"새벽 (Live)","새이름",195.0))
+        assertFalse(LyricLogic.matches(t,"새벽","다른사람",195.0))
+        assertFalse(LyricLogic.matches(t.copy(duration=0),"새벽","새이름",195.0))
+        assertFalse(LyricLogic.searchPairs(t.copy(title="빛 (Feat. Guest)")).any{it.first=="Feat. Guest"})
+        assertTrue(LyricLogic.artistNames("에이비씨").contains("ABC"))
+        assertFalse(LyricLogic.artistNames("가수에이비씨").contains("ABC"))
+    }
 }
