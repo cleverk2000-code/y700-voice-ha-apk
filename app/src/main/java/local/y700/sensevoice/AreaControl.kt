@@ -25,7 +25,7 @@ internal object AreaControl{
         }.sortedByDescending{it.second}.map{it.first}.distinctBy{it.id}
     }
     fun lights(area:NamedTarget,targets:List<NamedTarget>)=targets.filter{
-        it.domain=="light"&&it.available&&it.areaId!=null&&it.areaId==(area.areaId?:area.id.removePrefix("area:"))
+        it.domain=="light"&&!HaIntent.isIndicatorLight(it)&&it.available&&it.areaId!=null&&it.areaId==(area.areaId?:area.id.removePrefix("area:"))
     }.map{it.id}.distinct().sorted()
     fun highlight(text:String,areas:List<NamedTarget>):String?{
         val n=NameMatcher.norm(text)

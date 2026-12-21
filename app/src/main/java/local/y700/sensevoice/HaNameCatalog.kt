@@ -65,7 +65,7 @@ internal class HaNameCatalog(private val client:OkHttpClient){
                 val area=r?.optString("area_id","")?.takeUnless{it.isBlank()||it=="null"}?:dev[r?.optString("device_id","")?:""]?.optString("area_id","")
                 if(!area.isNullOrBlank()&&area!="null")activeAreas.add(area)
                 val name=s.optJSONObject("attributes")?.optString("friendly_name","")?.takeIf{it.isNotBlank()}?:return@mapNotNull null
-                NamedTarget(id,name,id.substringBefore('.'),aliases(r),area?.takeUnless{it.isBlank()||it=="null"},s.optString("state") !in setOf("unavailable","unknown",""))
+                NamedTarget(id,name,id.substringBefore('.'),aliases(r),area?.takeUnless{it.isBlank()||it=="null"},s.optString("state") !in setOf("unavailable","unknown",""),r?.optString("original_name")?.takeIf{it.isNotBlank()&&it!="null"})
             }
             return entities+objects(areas).mapNotNull{a->
                 val id=a.optString("area_id");val name=a.optString("name")

@@ -28,6 +28,11 @@ internal object HaIntent {
         "난방" to setOf("climate"),"가습기" to setOf("humidifier","switch"),"콘센트" to setOf("switch"))
     private fun cat(k:String)=category.entries.firstOrNull{(key,variants)->k==key||k in variants}?.key
     private fun allowed(k:String,t:NamedTarget)=domains[k]?.contains(t.domain)==true
+    private val indicatorLabel=Regex("""(?:^|[^a-z0-9])indicator(?:[\s_-]*(?:lights?|lamps?|leds?))?(?=$|[^a-z0-9])""",RegexOption.IGNORE_CASE)
+    private val koreanIndicator=Regex("""표시\s*(?:등|led)|인디케이터""",RegexOption.IGNORE_CASE)
+    // Device indicators are addressable by name, but not part of general lighting.
+    internal fun isIndicatorLight(t:NamedTarget)=t.domain=="light"&&
+        (listOfNotNull(t.id,t.name,t.originalName)+t.aliases).any{indicatorLabel.containsMatchIn(it)||koreanIndicator.containsMatchIn(it)}
     private fun names(t:NamedTarget)=listOf(t.name)+t.aliases
     private fun splitRoom(phrase:String,targets:List<NamedTarget>):Pair<NamedTarget,String>?{
         val n=clean(phrase)
@@ -48,7 +53,7 @@ internal object HaIntent {
         val words=scope?.second?:home?:return null
         val key=cat(stripTail.replace(all.replace(words,"").removeSuffix("다"),""))?:return null
         if(key!="전등"&&!explicit)return null
-        val matching=targets.filter{(area==null||inRoom(it,area))&&allowed(key,it)&&(key=="전등"||names(it).any{n->
+        val matching=targets.filter{(area==null||inRoom(it,area))&&allowed(key,it)&&(key!="전등"||!isIndicatorLight(it))&&(key=="전등"||names(it).any{n->
             category.getValue(key).any{clean(n).contains(it)}
         })}.distinctBy{it.id}.sortedBy{it.id}
         return HaGroup((area?.name?:"집 전체")+" "+(if(key=="전등")"조명" else key),matching.map{it.id},matching.filter{it.available}.map{it.id}.toSet(),p.on)

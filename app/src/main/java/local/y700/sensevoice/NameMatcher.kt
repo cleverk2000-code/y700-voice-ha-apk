@@ -3,7 +3,7 @@ package local.y700.sensevoice
 import java.text.Normalizer
 import java.util.Locale
 
-internal data class NamedTarget(val id:String,val name:String,val domain:String,val aliases:List<String> = emptyList(),val areaId:String?=null,val available:Boolean=true)
+internal data class NamedTarget(val id:String,val name:String,val domain:String,val aliases:List<String> = emptyList(),val areaId:String?=null,val available:Boolean=true,val originalName:String?=null)
 internal data class NameChoice(val target:NamedTarget,val command:String,val score:Int)
 internal object NameMatcher {
     private val suffix=Regex("""\s*(?:을|를|은|는|이|가|에|의)?\s*(?:(?:온도(?:를|는)?|밝기(?:를|는)?|풍량(?:을|은)?)\s*)?(?:켜(?:\s*(?:줘|주세요|줘요|라))?|꺼(?:\s*(?:줘|주세요|줘요|라))?|켜기|끄기|틀어(?:\s*(?:줘|주세요))?|열어(?:\s*(?:줘|주세요))?|닫아(?:\s*(?:줘|주세요))?|정지(?:해\s*(?:줘|주세요)?)?|시작(?:해\s*(?:줘|주세요)?)?|(?:[+-]?\d+(?:\.\d+)?\s*(?:도|%|퍼센트)?(?:로|으로)?\s*(?:설정|맞춰|올려|내려)(?:\s*(?:해)?\s*(?:줘|주세요))?)|(?:몇\s*도(?:야|인지)?|상태(?:\s*알려\s*줘)?))\s*[.!?]?$""")

@@ -1,5 +1,8 @@
 name: Build HA Voice phone APK only
 on:
+  push:
+    branches: [main]
+    paths: ['haonly/build.gradle.kts']
   workflow_dispatch:
     inputs:
       publish:
@@ -28,7 +31,7 @@ jobs:
         with:
           gradle-version: '8.9'
       - name: Compile HA Voice only
-        run: gradle --no-daemon --configure-on-demand :haonly:assembleRelease
+        run: gradle --no-daemon --configure-on-demand :haonly:testReleaseUnitTest :haonly:assembleRelease
       - name: Stage unsigned phone APK
         run: |
           mkdir -p unsigned
