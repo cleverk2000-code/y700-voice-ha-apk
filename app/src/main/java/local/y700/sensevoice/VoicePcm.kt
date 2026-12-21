@@ -7,6 +7,10 @@ import kotlin.math.*
 internal data class VoicePcm(val rate:Int,val channels:Int,val bits:Int,val data:ByteArray){
     val frameBytes:Int get()=channels*(bits/8)
     val frames:Int get()=data.size/frameBytes
+    fun limitedToMillis(milliseconds:Long):VoicePcm{
+        val limit=(rate*milliseconds/1000L).coerceIn(0L,frames.toLong()).toInt()
+        return if(limit==frames)this else copy(data=data.copyOf(limit*frameBytes))
+    }
 }
 internal object VoicePcmCodec{
     /** Android TTS normally returns RIFF/WAVE PCM. Reject unsupported/truncated audio safely. */

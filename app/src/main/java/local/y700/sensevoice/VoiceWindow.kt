@@ -24,7 +24,8 @@ internal data class VoiceFrame(
     val choosing:Boolean=false,
     val areas:List<NamedTarget> = emptyList(),
     val showAreas:Boolean=false,
-    val selectedArea:String?=null
+    val selectedArea:String?=null,
+    val information:Boolean=false
 )
 
 internal interface VoiceSurface {
@@ -77,8 +78,8 @@ internal class VoiceWindow(
     fun candidates(text:String,choices:String)=dispatch{
         frame?.let{render(it.copy(stage="어느 기기인가요? · 음성으로 선택",transcript=text.take(500),reply=choices.take(800),error=false,choosing=true))}
     }
-    fun answer(reply:String,error:Boolean=false)=dispatch{
-        frame?.let{render(it.copy(stage=if(error)"처리 실패" else if(it.test)"시험 완료" else "응답 완료",reply=reply.take(800),error=error,choosing=false))}
+    fun answer(reply:String,error:Boolean=false,information:Boolean=false)=dispatch{
+        frame?.let{render(it.copy(stage=if(error)"처리 실패" else if(it.test)"시험 완료" else "응답 완료",reply=reply.take(800),error=error,choosing=false,information=information))}
     }
     // Called after TTS finishes (or immediately if unavailable).
     fun finish(immediate:Boolean=false)=dispatch{
@@ -167,9 +168,10 @@ internal class AndroidVoiceSurface(context:Context):VoiceSurface{
         stageView?.text=frame.stage
         stageView?.setTextColor(if(frame.error)Color.rgb(255,174,174) else Color.rgb(212,224,239))
         transcriptView?.text=frame.transcript
-        replyView?.maxLines=if(frame.choosing)12 else 5
+        replyView?.maxLines=if(frame.choosing)12 else if(frame.information)10 else 5
+        replyView?.textSize=if(frame.information)18f else 20f
         replyView?.text=frame.reply
-        replyLabel?.text=if(frame.test)"시험 모드" else "Home Assistant"
+        replyLabel?.text=if(frame.test)"시험 모드" else if(frame.information)"Groq 답변" else "Home Assistant"
         val t=if(frame.transcript.isBlank())View.GONE else View.VISIBLE
         val r=if(frame.reply.isBlank())View.GONE else View.VISIBLE
         transcriptLabel?.visibility=t;transcriptView?.visibility=t

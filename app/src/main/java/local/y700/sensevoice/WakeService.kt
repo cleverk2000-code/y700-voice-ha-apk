@@ -217,7 +217,7 @@ class WakeService:Service(){
                         FrameService.voiceDestination("keep")
                         voiceWindow.stage("정보 확인 중…")
                         val reply=information.answer(info,text){alive.get()}
-                        if(alive.get()){voiceWindow.answer(reply.text,!reply.ok);speak(reply.text)}
+                        if(alive.get())speak(reply.text,infoError=!reply.ok)
                         return
                     }
                     FrameService.voiceDestination("ha")
@@ -432,20 +432,34 @@ class WakeService:Service(){
             throw UncertainCommand()
         }finally{request=null}
     }
-    private fun speak(text:String){
-        if(!ttsReady||!alive.get()){report("HA 응답 완료 · 한국어 오프라인 TTS 없음");return}
+    private fun speak(text:String,infoError:Boolean?=null){
+        var display=text
+        if(infoError!=null)voiceWindow.answer(display,infoError,information=true)
+        if(!ttsReady||!alive.get()){report("응답 완료 · 한국어 오프라인 TTS 없음");return}
         val temp=java.io.File.createTempFile("voice-reply-",".wav",cacheDir)
-        val task=Synthesis(java.util.UUID.randomUUID().toString())
-        synthesis=task
         try{
-            val code=tts?.synthesizeToFile(text.take(400),Bundle(),temp,task.id)
-            if(code!=TextToSpeech.SUCCESS||!task.done.await(15,TimeUnit.SECONDS)||!task.ok||!alive.get()){
-                if(alive.get())report("한국어 음성 합성 실패")
+            val attempts=if(infoError==null)1 else 3
+            repeat(attempts){attempt->
+                if(!alive.get())return
+                val task=Synthesis(java.util.UUID.randomUUID().toString())
+                synthesis=task
+                val code=tts?.synthesizeToFile(display.take(400),Bundle(),temp,task.id)
+                if(code!=TextToSpeech.SUCCESS||!task.done.await(15,TimeUnit.SECONDS)||!task.ok||!alive.get()){
+                    if(alive.get())report("한국어 음성 합성 실패")
+                    return
+                }
+                if(temp.length() !in 44L..16000000L){report("음성 합성 파일 오류");return}
+                val pcm=VoicePcmCodec.wave(temp.readBytes())
+                val duration=(pcm.frames*1000L+pcm.rate-1)/pcm.rate
+                if(infoError!=null&&duration>InfoAnswerLimit.TTS_MS&&attempt+1<attempts){
+                    display=InfoAnswerLimit.forAudio(display,duration)
+                    voiceWindow.answer(display,infoError,information=true)
+                    return@repeat
+                }
+                val output=if(infoError!=null)pcm.limitedToMillis(InfoAnswerLimit.TTS_MS) else pcm
+                if(!cues.speak(output){alive.get()}&&alive.get())report(RoutedVoiceAudio.lastRoute)
                 return
             }
-            if(temp.length() !in 44L..16000000L){report("음성 합성 파일 오류");return}
-            val pcm=VoicePcmCodec.wave(temp.readBytes())
-            if(!cues.speak(pcm){alive.get()}&&alive.get())report(RoutedVoiceAudio.lastRoute)
         }catch(e:InterruptedException){Thread.currentThread().interrupt()}
         catch(_:Exception){if(alive.get())report("음성 합성 또는 재생 실패")}
         finally{synthesis=null;tts?.stop();temp.delete()}
