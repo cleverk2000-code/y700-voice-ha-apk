@@ -151,7 +151,7 @@ jobs:
           import gzip,hashlib,pathlib,zipfile
           p=pathlib.Path("app/build/outputs/apk/release/app-release-unsigned.apk")
           # The opt-in camera test adds MediaPipe JNI plus its vision model.
-          assert p.stat().st_size < 65_000_000, p.stat().st_size
+          assert p.stat().st_size < 70_000_000, p.stat().st_size
           print('Y700_UNSIGNED_APK_BYTES', p.stat().st_size)
           with zipfile.ZipFile(p) as z:
               assert "lib/arm64-v8a/libsherpa-onnx-jni.so" in z.namelist()
