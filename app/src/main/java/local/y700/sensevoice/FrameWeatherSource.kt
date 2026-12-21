@@ -14,9 +14,9 @@ import java.util.concurrent.TimeUnit
 internal data class ForecastDay(val date:LocalDate,val condition:String,val high:String,val low:String,val precipitationProbability:String="—")
 internal data class FrameWeather(val condition:String,val temperature:String,val days:List<ForecastDay>,val updated:Long,val forecastOk:Boolean)
 
-internal class FrameWeatherSource(private val context:Context){
+internal class FrameWeatherSource(private val context:Context, callSeconds:Long=20){
     private val client=OkHttpClient.Builder().connectTimeout(8,TimeUnit.SECONDS).readTimeout(12,TimeUnit.SECONDS)
-        .callTimeout(20,TimeUnit.SECONDS).followRedirects(false).followSslRedirects(false).build()
+        .callTimeout(callSeconds,TimeUnit.SECONDS).followRedirects(false).followSslRedirects(false).build()
     private data class HomeLocation(val origin:String,val lat:Double,val lon:Double,val checkedAt:Long)
     private var home:HomeLocation?=null
     private fun get(req:Request):String=client.newCall(req).execute().use{

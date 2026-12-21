@@ -231,6 +231,41 @@ class DirectVoiceActivity:Activity(){
         button("기본 디지털 어시스턴트 설정"){
             try{startActivity(Intent(Settings.ACTION_VOICE_INPUT_SETTINGS))}catch(_:Exception){startActivity(Intent(Settings.ACTION_SETTINGS))}
         }
+        section("Groq 정보 질문")
+        val groqEnabled=Switch(this).apply{
+            text="Groq 정보 질문 사용";setTextColor(fg)
+            isChecked=p.getBoolean("voice_groq_enabled",true)
+            setOnCheckedChangeListener{_,on->p.edit().putBoolean("voice_groq_enabled",on).apply()}
+        }
+        target.addView(groqEnabled)
+        val groqState=label(if(GroqKeyVault.configured(this))"API 키 저장됨" else "API 키 미등록")
+        label("오케이 나부로 단어 뜻, 일반 질문, 집 기준 오늘·내일 날씨와 뉴스 헤드라인을 물어보세요. 정보 질문 텍스트는 Groq로 전송합니다. 집 제어·멜론·유튜브는 기존 경로를 사용합니다.")
+        button("Groq API 키 등록 · 변경"){
+            val input=EditText(this).apply{
+                hint="Groq API 키 (gsk_)";inputType=InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+                setSingleLine(true);setSaveEnabled(false)
+                if(android.os.Build.VERSION.SDK_INT>=26)importantForAutofill=android.view.View.IMPORTANT_FOR_AUTOFILL_NO
+            }
+            val dialog=AlertDialog.Builder(this).setTitle("Groq API 키")
+                .setMessage("키는 이 기기의 Android Keystore로 암호화합니다.")
+                .setView(input).setNegativeButton("취소",null).setPositiveButton("저장",null).create()
+            dialog.show()
+            dialog.window?.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener{
+                try{
+                    GroqKeyVault.save(this,input.text.toString().trim())
+                    groqState.text="API 키 저장됨";input.text.clear();dialog.dismiss();toast("Groq API 키 저장 완료")
+                }catch(_:Exception){input.error="Groq 키 형식이나 기기 보안 저장소를 확인해 주세요."}
+            }
+            dialog.setOnDismissListener{input.text.clear()}
+        }
+        button("Groq API 키 삭제"){
+            AlertDialog.Builder(this).setTitle("Groq API 키 삭제").setMessage("이 태블릿에 저장된 키만 삭제합니다.")
+                .setNegativeButton("취소",null).setPositiveButton("삭제"){_,_->
+                    try{GroqKeyVault.clear(this);groqState.text="API 키 미등록";toast("Groq API 키 삭제됨")}
+                    catch(_:Exception){toast("Groq API 키를 삭제하지 못했습니다.")}
+                }.show()
+        }
         section("음성 인식 설정")
         target.addView(Switch(this).apply{
             text="음성인식창 HA 구역 목록 표시";setTextColor(fg);isChecked=p.getBoolean("voice_show_areas",true)

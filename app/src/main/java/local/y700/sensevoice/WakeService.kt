@@ -34,6 +34,7 @@ class WakeService:Service(){
     private lateinit var cues:VoiceCues
     private lateinit var melon:MelonController
     private lateinit var youtube:YouTubeController
+    private lateinit var information:GroqInformation
     private lateinit var screenWake:ScreenWake
     private var thread:Thread?=null
     @Volatile private var recorder:AudioRecord?=null
@@ -54,6 +55,7 @@ class WakeService:Service(){
     override fun onCreate(){
         super.onCreate()
         voiceWindow=VoiceWindow(this)
+        information=GroqInformation(this)
         cues=VoiceCues(this)
         google=GoogleSpeech(this,voiceWindow,cues)
         screenWake=ScreenWake(this)
@@ -202,6 +204,19 @@ class WakeService:Service(){
                         }){alive.get()}
                         if(choiceEnded)return
                         FrameService.voiceDestination(reply.destination)
+                        if(alive.get()){voiceWindow.answer(reply.text,!reply.ok);speak(reply.text)}
+                        return
+                    }
+                    val info=if(prefs(this).getBoolean("voice_groq_enabled",true)&&GroqKeyVault.configured(this))
+                        InfoQuestionRouter.parse(text){MusicRouter.areaPrefix(it,roomNames)} else null
+                    if(info!=null){
+                        if(test){
+                            val reply="정보 질문 인식 성공 · 외부 조회 없음"
+                            voiceWindow.answer(reply);speak(reply);return
+                        }
+                        FrameService.voiceDestination("keep")
+                        voiceWindow.stage("정보 확인 중…")
+                        val reply=information.answer(info,text){alive.get()}
                         if(alive.get()){voiceWindow.answer(reply.text,!reply.ok);speak(reply.text)}
                         return
                     }
@@ -441,6 +456,7 @@ class WakeService:Service(){
         MelonThemeQueue.clear()
         if(::melon.isInitialized)melon.close()
         if(::youtube.isInitialized)youtube.close()
+        if(::information.isInitialized)information.close()
         if(::cues.isInitialized)cues.close()
         if(::screenWake.isInitialized)screenWake.close()
         if(::voiceWindow.isInitialized)voiceWindow.close()
