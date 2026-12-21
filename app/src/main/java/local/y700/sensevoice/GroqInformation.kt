@@ -87,7 +87,7 @@ internal class GroqInformation(private val context:Context){
             "경제" in spoken->"economy"
             "스포츠" in spoken->"sports"
             "국제" in spoken->"international"
-            "과학" in spoken||"기술" in spoken->"it"
+            "산업" in spoken||"과학" in spoken||"기술" in spoken->"industry"
             else->"news"
         }
         val now=System.currentTimeMillis()
@@ -111,7 +111,7 @@ internal class GroqInformation(private val context:Context){
             }
             parser.next()
         }
-        val result=titles.mapIndexed{i,t->"연합뉴스 "+(i+1)+"번, "+t}
+        val result=titles.mapIndexed{i,t->"연합뉴스 "+(if(topic=="industry")"산업 " else "")+(i+1)+"번, "+t}
         cachedNews=News(topic,result,now)
         return result
     }
