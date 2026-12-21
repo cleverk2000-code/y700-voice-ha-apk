@@ -146,7 +146,10 @@ internal class MotionPreview(private val activity:Activity):MotionPreviewSink {
                             .setBaseOptions(BaseOptions.builder().setModelAssetPath("motion/preview-efficientdet.tflite").build())
                             .setRunningMode(RunningMode.IMAGE).setMaxResults(5)
                             .setCategoryAllowlist(listOf("person")).setScoreThreshold(.50f).build()).also{detector=it}
-                    BitmapImageBuilder(photo).build().use{ image ->
+                    // MPImage owns and recycles its bitmap. The two live panels
+                    // retain the original until a newer frame replaces it.
+                    val input=photo.copy(Bitmap.Config.ARGB_8888,false)?:error("Preview bitmap copy failed")
+                    BitmapImageBuilder(input).build().use{ image ->
                         engine.detect(image).detections().map{RectF(it.boundingBox())}
                     }
                 }.getOrNull()
