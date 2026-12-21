@@ -143,12 +143,14 @@ jobs:
       - name: Build APK with retry for transient Gradle failures
         run: |
           gradle --no-daemon :app:assembleRelease :haonly:assembleRelease || gradle --no-daemon :app:assembleRelease :haonly:assembleRelease
-      - name: Enforce lightweight APK (no speech model bundled)
+      - name: Enforce explicit APK size budget (no speech model bundled)
         run: |
           python - <<'PY'
           import gzip,hashlib,pathlib,zipfile
           p=pathlib.Path("app/build/outputs/apk/release/app-release-unsigned.apk")
-          assert p.stat().st_size < 30_000_000, p.stat().st_size
+          # The opt-in camera test adds MediaPipe JNI plus its vision model.
+          assert p.stat().st_size < 35_000_000, p.stat().st_size
+          print('Y700_UNSIGNED_APK_BYTES', p.stat().st_size)
           with zipfile.ZipFile(p) as z:
               if pathlib.Path("scripts/build-fotoo-country.py").is_file():
                   assert z.read("assets/fotoo-country.tsv.bin") == pathlib.Path("app/src/main/assets/fotoo-country.tsv.bin").read_bytes()
