@@ -7,12 +7,13 @@ android {
         applicationId = "local.y700.googlevoice"
         minSdk = 26
         targetSdk = 34
-        versionCode = 75
-        versionName = "2.7.31"
+        versionCode = 76
+        versionName = "2.7.32"
         ndk { abiFilters += "arm64-v8a" }
         externalNativeBuild { cmake { arguments += listOf("-DANDROID_STL=c++_static","-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON") } }
     }
     externalNativeBuild { cmake { path = file("src/main/cpp/CMakeLists.txt"); version = "3.22.1" } }
+    androidResources { noCompress += "tflite" }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
     kotlinOptions { jvmTarget = "17" }
     testOptions {
@@ -33,4 +34,6 @@ dependencies {
     implementation("com.jakewharton.timber:timber:5.0.1")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("org.jsoup:jsoup:1.18.3")
+    implementation("com.google.ai.edge.litert:litert:1.4.2")
+    implementation("com.google.mediapipe:tasks-vision:0.10.26.1")
 }

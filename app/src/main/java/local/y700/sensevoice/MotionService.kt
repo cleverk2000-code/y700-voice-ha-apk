@@ -13,6 +13,8 @@ import android.util.Size
 import android.util.Log
 import java.time.*
 import kotlin.math.abs
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 
 /** Explicitly started from the visible activity. Frames are sampled in memory and never stored. */
 class MotionService:Service(){
@@ -40,6 +42,13 @@ class MotionService:Service(){
     private lateinit var power:PowerManager
     private lateinit var manager:CameraManager
     private lateinit var alarm:AlarmManager
+    private val personWorker=Executors.newSingleThreadExecutor()
+    private val personBusy=AtomicBoolean(false)
+    private var personModel:PersonPresenceModel?=null // person worker only
+    private var lastPersonSample=0L
+    private var lastPersonError=0L
+    private var presenceRevision=0L
+    private var sensorOrientation=0
     private var camera:CameraDevice?=null
     private var session:CameraCaptureSession?=null
     private var reader:ImageReader?=null
@@ -212,6 +221,7 @@ class MotionService:Service(){
             val facing=if(back)CameraCharacteristics.LENS_FACING_BACK else CameraCharacteristics.LENS_FACING_FRONT
             val id=ids.firstOrNull{manager.getCameraCharacteristics(it).get(CameraCharacteristics.LENS_FACING)==facing}?:error("선택한 카메라 없음")
             val characteristics=manager.getCameraCharacteristics(id)
+            sensorOrientation=characteristics.get(CameraCharacteristics.SENSOR_ORIENTATION)?:0
             val sizes=characteristics.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)?.getOutputSizes(ImageFormat.YUV_420_888)?:error("카메라 영상 형식 없음")
             val size=sizes.filter{it.width>=64&&it.height>=48}.minByOrNull{abs(it.width-320)+abs(it.height-240)}?:Size(320,240)
             val input=ImageReader.newInstance(size.width,size.height,ImageFormat.YUV_420_888,2)
@@ -271,6 +281,18 @@ class MotionService:Service(){
             lastFrame=now
             if(now-lastHealthy>=30000L)failures=0
             report("움직임 감지 중")
+            val previewTarget=MotionPreviewFeed.sink
+            if(previewTarget?.accepts(now)==true){
+                val front=selectedBack!=true
+                val rotation=PersonPresenceLogic.uprightRotation(sensorOrientation,motionDisplayDegrees(this),front)
+                MotionCameraFrame.read(image,rotation,front,now)?.let{previewTarget.accept(it,scorePercent)}
+            }
+            if(!personBusy.get()&&now-lastPersonSample>=PersonPresenceLogic.INTERVAL_MS&&now>=warmUntil&&
+                PersonPresenceLogic.maySample(personEnabled(),power.isInteractive,isFrameForeground(),quietNow(),FrameService.voiceActive())){
+                val front=selectedBack!=true
+                val rotation=PersonPresenceLogic.uprightRotation(sensorOrientation,motionDisplayDegrees(this),front)
+                MotionCameraFrame.read(image,rotation,front,now)?.let{queuePresence(it,token)}
+            }
             val interval=p.getInt(MotionLogic.INTERVAL,MotionLogic.DEFAULT_INTERVAL).coerceIn(200,2000)
             if(now-lastSample<interval)return
             lastSample=now
@@ -298,13 +320,46 @@ class MotionService:Service(){
             }
         }catch(e:Exception){recordFault("consume",e)}finally{runCatching{image.close()}}
     }
+    private fun personEnabled()=prefs(this).getBoolean(PersonPresenceLogic.ENABLED,PersonPresenceLogic.DEFAULT_ENABLED)
+
+    private fun queuePresence(frame:MotionCameraFrame,token:Long){
+        if(!personBusy.compareAndSet(false,true))return
+        lastPersonSample=frame.capturedAt
+        val revision=presenceRevision
+        try{personWorker.execute{
+            try{
+                if(closed)return@execute
+                val engine=personModel?:PersonPresenceModel(applicationContext).also{personModel=it}
+                val score=engine.score(frame)
+                worker.post{
+                    val now=SystemClock.elapsedRealtime()
+                    if(!closed&&token==epoch&&revision==presenceRevision&&
+                        PersonPresenceLogic.mayHold(score,now-frame.capturedAt,personEnabled(),
+                            power.isInteractive,isFrameForeground(),quietNow(),FrameService.voiceActive())){
+                        onMotion(now,prefs(this).getInt(MotionLogic.HOLD,MotionLogic.DEFAULT_HOLD).coerceIn(15,300),true)
+                    }
+                }
+            }catch(e:Exception){
+                worker.post{
+                    val now=SystemClock.elapsedRealtime()
+                    if(!closed&&(lastPersonError==0L||now-lastPersonError>=60000L)){
+                        lastPersonError=now
+                        recordFault("person_model",e)
+                    }
+                }
+            }finally{personBusy.set(false)}
+        }}catch(_:java.util.concurrent.RejectedExecutionException){personBusy.set(false)}
+    }
+
     @Suppress("DEPRECATION")
-    private fun onMotion(now:Long,hold:Int){
+    private fun onMotion(now:Long,hold:Int,holdOnly:Boolean=false){
         val p=prefs(this)
         val interactive=power.isInteractive
         val decision=MotionLogic.decide(p.getBoolean(MotionLogic.ENABLED,false)&&!closed&&!MasterPause.paused(this),quietNow(),
             FrameService.voiceActive(),interactive,interactive&&isFrameForeground(),now-lastRenew,now-lastWake)
         if(decision==MotionLogic.Wake.NONE)return
+        if(holdOnly&&decision!=MotionLogic.Wake.HOLD_FRAME)return
+        if(!holdOnly&&!PersonPresenceLogic.legacyHandlesMotion(personEnabled(),interactive))return
         val wake=decision==MotionLogic.Wake.WAKE_FRAME
         val request=if(wake){
             lastWake=now
@@ -327,6 +382,7 @@ class MotionService:Service(){
         return PhotoFrameController.currentFrameForeground(this,target)
     }
     private fun resetMotion(){
+        ++presenceRevision;lastPersonSample=0L
         previous=null;previousAt=0L;consecutive=0;lastSample=0L;scorePercent=0
     }
     private fun closeCamera(){
@@ -341,6 +397,8 @@ class MotionService:Service(){
         closed=true;running=false;instance=null
         if(registered)try{unregisterReceiver(receiver)}catch(_:Exception){}
         worker.removeCallbacksAndMessages(null)
+        personWorker.execute{personModel?.close();personModel=null}
+        personWorker.shutdown()
         worker.post{closeCamera();releaseDisplay();releaseCpu();cancelAlarm();thread.quitSafely()}
         status=if(prefs(this).getBoolean(MotionLogic.ENABLED,false))"감시 중단 · 재시작 대기" else "중지";scorePercent=0
         Log.i("Y700Motion","SERVICE_DESTROYED enabled="+prefs(this).getBoolean(MotionLogic.ENABLED,false))

@@ -1,0 +1,6 @@
+Google TensorFlow Lite Micro Visual Wake Words person_detect.tflite
+https://github.com/tensorflow/tflite-micro/tree/main/tensorflow/lite/micro/models
+14 rank-1 bias axis metadata values corrected; model weights unchanged.
+Google MediaPipe EfficientDet-Lite0 (int8) v1, preview only
+https://developers.google.com/edge/mediapipe/solutions/vision/object_detector
+Model source URLs and integrity digests: scripts/prepare-motion-person-assets.sh.

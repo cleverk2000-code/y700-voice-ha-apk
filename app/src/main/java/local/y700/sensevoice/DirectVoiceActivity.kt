@@ -37,6 +37,7 @@ class DirectVoiceActivity:Activity(){
     private fun stateColor(on:Boolean)=if(on)Color.rgb(121,223,172) else muted
     private lateinit var testMode:CheckBox
     private var preview:VoiceWindow?=null
+    private var cameraPreview:MotionPreview?=null
     private val refresh=object:Runnable{override fun run(){
         if(isFinishing||isDestroyed)return
         val url=remoteUrl(prefs(this@DirectVoiceActivity).getString("remote_url",DEFAULT_HA_URL)?:DEFAULT_HA_URL)
@@ -140,7 +141,7 @@ class DirectVoiceActivity:Activity(){
         section("카메라 움직임 감지")
         motionStatus=label("○  중지",16f)
         controls({stopMotion()},{startMotion()})
-        label("카메라 화면은 저장·전송하지 않습니다. 액자 모드가 실행 중일 때만 움직임으로 화면을 켭니다.")
+        label("카메라 화면은 저장·전송하지 않습니다. 움직임이 감지되면 화면을 켭니다.")
         section("카메라 감지 설정")
         fun motionSwitch(key:String,title:String,default:Boolean){
             target.addView(Switch(this).apply{
@@ -166,6 +167,13 @@ class DirectVoiceActivity:Activity(){
         label("야간 시작 3초 뒤 그날 한 번 화면을 끕니다. 카메라 감지가 중지되어 있어도 작동합니다. Slideshow 촬영 장소 접근성이 필요하며, 보안 잠금이 있는 경우는 제외합니다.")
         label("자정을 넘는 시간대도 지원합니다. 시작과 종료가 같으면 예약 중지를 적용하지 않습니다. 절전 상태에서는 재개가 지연될 수 있습니다.")
         motionSwitch(MotionLogic.BACK,"후면 카메라 사용 (OFF: 전면)",false)
+        motionSwitch(PersonPresenceLogic.ENABLED,"Google 사람 감지로 화면 유지",PersonPresenceLogic.DEFAULT_ENABLED)
+        label("켜짐: 화면이 켜져 있을 때 보이는 사람을 4초마다 확인합니다. 꺼짐: 기존 움직임 감지로 화면을 유지합니다.")
+        target.addView(styledButton("실시간 카메라 테스트 · 움직임 / 사람",true){
+            if(checkSelfPermission(Manifest.permission.CAMERA)!=PackageManager.PERMISSION_GRANTED){
+                requestPermissions(arrayOf(Manifest.permission.CAMERA),104)
+            }else openMotionPreview()
+        },LinearLayout.LayoutParams(-1,-2).apply{topMargin=dp(8)})
         val sensitivity=label("감도 · "+p.getInt(MotionLogic.SENSITIVITY,60)+"%")
         target.addView(SeekBar(this).apply{
             max=99;progress=p.getInt(MotionLogic.SENSITIVITY,60).coerceIn(1,100)-1
@@ -470,6 +478,7 @@ class DirectVoiceActivity:Activity(){
     override fun onRequestPermissionsResult(requestCode:Int,permissions:Array<out String>,grantResults:IntArray){
         super.onRequestPermissionsResult(requestCode,permissions,grantResults)
         if(requestCode==103&&grantResults.firstOrNull()==PackageManager.PERMISSION_GRANTED)startMotion()
+        if(requestCode==104&&grantResults.firstOrNull()==PackageManager.PERMISSION_GRANTED)openMotionPreview()
     }
     @Suppress("DEPRECATION")
     override fun onActivityResult(requestCode:Int,resultCode:Int,data:Intent?){
@@ -609,6 +618,11 @@ class DirectVoiceActivity:Activity(){
             catch(e:Exception){prefs(this).edit().putString(MotionLogic.LAST_FAULT,"restore: "+e.javaClass.simpleName).apply()}
         }
     }
-    override fun onPause(){handler.removeCallbacks(refresh);super.onPause()}
+    private fun openMotionPreview(){
+        if(isFinishing||isDestroyed)return
+        cameraPreview?.close()
+        cameraPreview=MotionPreview(this).also{it.open()}
+    }
+    override fun onPause(){cameraPreview?.close();cameraPreview=null;handler.removeCallbacks(refresh);super.onPause()}
     override fun onDestroy(){handler.removeCallbacks(refresh);handler.removeCallbacks(restartTask);preview?.close();super.onDestroy()}
 }
