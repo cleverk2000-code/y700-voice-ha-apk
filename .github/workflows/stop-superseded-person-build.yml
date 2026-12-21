@@ -1,0 +1,15 @@
+name: Stop superseded person preview build
+on:
+  push:
+    branches: [stop-superseded-person-build]
+    paths: ['.github/workflows/stop-superseded-person-build.yml']
+permissions:
+  actions: write
+  contents: read
+jobs:
+  stop:
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh run cancel 50721845931 --repo "$GITHUB_REPOSITORY" || test "$(gh run view 50721845931 --repo "$GITHUB_REPOSITORY" --json status -q .status)" = completed
