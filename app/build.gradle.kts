@@ -7,8 +7,8 @@ android {
         applicationId = "local.y700.googlevoice"
         minSdk = 26
         targetSdk = 34
-        versionCode = 80
-        versionName = "2.7.36"
+        versionCode = 81
+        versionName = "2.7.37"
         ndk { abiFilters += "arm64-v8a" }
         externalNativeBuild { cmake { arguments += listOf("-DANDROID_STL=c++_static","-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON") } }
     }
@@ -29,6 +29,7 @@ android {
     }
 }
 dependencies {
+    implementation(files("libs/sherpa-onnx-kws.aar"))
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.robolectric:robolectric:4.14.1")
     implementation("com.jakewharton.timber:timber:5.0.1")

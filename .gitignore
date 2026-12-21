@@ -17,3 +17,6 @@ app/src/main/assets/okay_nabu.tflite
 app/src/main/assets/cmudict.dict
 app/src/main/assets/fotoo-country.tsv.bin
 app/src/test/resources/cmudict.dict
+
+app/libs/sherpa-onnx-kws.aar
+app/src/main/assets/wake-ko/

@@ -36,6 +36,8 @@ class DirectVoiceActivity:Activity(){
     private fun rounded(color:Int,r:Int=16)=GradientDrawable().apply{setColor(color);cornerRadius=dp(r).toFloat()}
     private fun stateColor(on:Boolean)=if(on)Color.rgb(121,223,172) else muted
     private lateinit var testMode:CheckBox
+    private lateinit var voiceTestStatus:TextView
+    private lateinit var voiceTestMeter:ProgressBar
     private var preview:VoiceWindow?=null
     private var cameraPreview:MotionPreview?=null
     private val refresh=object:Runnable{override fun run(){
@@ -52,7 +54,9 @@ class DirectVoiceActivity:Activity(){
             (if(MotionService.running&&MotionService.status=="움직임 감지 중")" · 변화량 "+MotionService.scorePercent+"%" else "")+
             (if(!MotionService.running&&prefs(this@DirectVoiceActivity).getBoolean(MotionLogic.ENABLED,false))" · 모션 켜짐, 대기 안 됨" else "")
         motionStatus.setTextColor(stateColor(MotionService.running&&MotionService.status=="움직임 감지 중"))
-        handler.postDelayed(this,1000)
+        voiceTestStatus.text=WakeService.testStatus
+        voiceTestMeter.progress=WakeService.testMicPercent
+        handler.postDelayed(this,800)
     }}
     override fun onCreate(b:Bundle?){
         super.onCreate(b)
@@ -88,7 +92,7 @@ class DirectVoiceActivity:Activity(){
         }
         label("Y700  /  ASSIST",12f).setTextColor(accent)
         label("Slideshow",32f)
-        label("v2.7.11  ·  스마트홈 음성 제어와 디지털 액자")
+        label("v"+(runCatching{packageManager.getPackageInfo(packageName,0).versionName}.getOrNull()?:"")+"  ·  스마트홈 음성 제어와 디지털 액자")
         val masterLabel=label("",15f)
         fun pauseTitle()=if(MasterPause.paused(this))"전체 일시중지 해제" else "전체 일시중지"
         val master=styledButton(pauseTitle(),true){}
@@ -108,10 +112,9 @@ class DirectVoiceActivity:Activity(){
         }
         body.addView(master,body.indexOfChild(masterLabel),LinearLayout.LayoutParams(-1,-2))
         reflectPause()
-        section("음성 감지")
+        section("음성 호출 · 대기 모드")
         voiceStatus=label("○  준비",16f)
-        label("오케이 나부 → 구글 한국어 음성인식 → HA Assist")
-        label("유튜브에서 캐치캐치 틀어줘 · Morphe 우선 재생 / 검색, 유튜브 꺼줘 · 이전 화면에 따라 액자 또는 홈 복귀")
+        label("기기에서 호출어 감지 → Google 한국어 음성인식 → 명령 처리")
         target.addView(Switch(this).apply{
             text="측면 버튼 호출 전용 (상시 대기 끄기)"
             setTextColor(fg)
@@ -126,85 +129,88 @@ class DirectVoiceActivity:Activity(){
             try{startActivity(Intent(Settings.ACTION_VOICE_INPUT_SETTINGS))}catch(_:Exception){startActivity(Intent(Settings.ACTION_SETTINGS))}
         }
         controls({stopVoice()},{restartVoice()})
-        section("디지털 액자")
-        frameStatus=label("○  준비",16f)
-        label("화면 켜짐 → Fotoo  ·  음성 호출 → HA")
-        controls({stopFrame()},{restartFrame()})
-        target.addView(Switch(this).apply {
-            text="Fotoo를 직접 열 때도 오버레이 표시";setTextColor(fg)
-            isChecked=p.getBoolean(FotooOverlayPolicy.DIRECT_KEY,true)
-            setOnCheckedChangeListener{_,on->p.edit().putBoolean(FotooOverlayPolicy.DIRECT_KEY,on).apply();FrameOverlayHost.refresh()}
-        })
-        label("직접 실행 연동은 기존 ‘Slideshow 촬영 장소’ 접근성이 필요합니다. 액자·음성·카메라 서비스는 별개입니다.")
-        target.addView(styledButton("Fotoo 바로 실행",true){openFotoo()},LinearLayout.LayoutParams(-1,-2).apply{topMargin=dp(8)})
-        label("두 모드는 독립 실행됩니다. 액자 모드를 중지해도 음성 감지는 유지되며, 음성 감지를 중지해도 액자는 유지됩니다.")
-        section("카메라 움직임 감지")
-        motionStatus=label("○  중지",16f)
-        controls({stopMotion()},{startMotion()})
-        label("카메라 화면은 저장·전송하지 않습니다. 움직임이 감지되면 화면을 켭니다.")
-        section("카메라 감지 설정")
-        fun motionSwitch(key:String,title:String,default:Boolean){
-            target.addView(Switch(this).apply{
-                text=title;setTextColor(fg);isChecked=p.getBoolean(key,default)
-                setOnCheckedChangeListener{_,on->p.edit().putBoolean(key,on).apply();MotionService.settingsChanged()}
-            })
+        section("호출어 · 민감도 · 마이크")
+        val engines=listOf(WakeTuning.SHERPA,WakeTuning.NABU)
+        val engine=Spinner(this).apply{
+            adapter=ArrayAdapter(this@DirectVoiceActivity,android.R.layout.simple_spinner_dropdown_item,listOf("Sherpa 한국어 · 직접 입력","기존 오케이 나부"))
+            setSelection(engines.indexOf(p.getString(WakeTuning.MODE,WakeTuning.SHERPA)).coerceAtLeast(0))
         }
-        motionSwitch(MotionLogic.NIGHT,"야간 화면 끄기 · 카메라 중지",true)
-        fun timeSetting(key:String,title:String,default:Int){
-            val timeButton=styledButton(title+"  "+MotionLogic.minuteText(p.getInt(key,default)),false){}
-            timeButton.setOnClickListener{
-                val minute=p.getInt(key,default).coerceIn(0,1439)
-                android.app.TimePickerDialog(this,{_,h,m->
-                    p.edit().putInt(key,h*60+m).apply()
-                    timeButton.text=title+"  "+MotionLogic.minuteText(h*60+m)
-                    MotionService.settingsChanged()
-                },minute/60,minute%60,true).show()
+        target.addView(engine)
+        val phrase=EditText(this).apply{
+            setSingleLine(true);hint="아리야";setTextColor(fg);setHintTextColor(muted)
+            setText(p.getString(WakeTuning.PHRASE,WakeTuning.DEFAULT_PHRASE))
+            filters=arrayOf(android.text.InputFilter.LengthFilter(24))
+            inputType=InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+        }
+        target.addView(phrase)
+        val phraseStatus=label("현재 호출어: "+(if(p.getString(WakeTuning.MODE,WakeTuning.SHERPA)==WakeTuning.NABU)"오케이 나부" else p.getString(WakeTuning.PHRASE,WakeTuning.DEFAULT_PHRASE)))
+        button("호출어 설정 저장"){
+            val selected=engines[engine.selectedItemPosition.coerceIn(0,engines.lastIndex)]
+            val normalized=WakeTuning.phrase(phrase.text.toString())
+            if(selected==WakeTuning.SHERPA&&(normalized==null||runCatching{SherpaWakeDetector.tokens(this,normalized)}.getOrNull()==null)){
+                phrase.error="한국어 3~24자로 입력하세요. 발음이 분명한 호출어를 권장합니다.";return@button
             }
-            target.addView(timeButton,LinearLayout.LayoutParams(-1,-2).apply{topMargin=dp(7)})
+            val edit=p.edit().putString(WakeTuning.MODE,selected)
+            if(normalized!=null)edit.putString(WakeTuning.PHRASE,normalized)
+            edit.apply();WakeService.reloadTuning()
+            phraseStatus.text="현재 호출어: "+(if(selected==WakeTuning.NABU)"오케이 나부" else normalized)
         }
-        timeSetting(MotionLogic.START,"중지 시작",MotionLogic.DEFAULT_START)
-        timeSetting(MotionLogic.END,"감지 재개",MotionLogic.DEFAULT_END)
-        label("야간 시작 3초 뒤 그날 한 번 화면을 끕니다. 카메라 감지가 중지되어 있어도 작동합니다. Slideshow 촬영 장소 접근성이 필요하며, 보안 잠금이 있는 경우는 제외합니다.")
-        label("자정을 넘는 시간대도 지원합니다. 시작과 종료가 같으면 예약 중지를 적용하지 않습니다. 절전 상태에서는 재개가 지연될 수 있습니다.")
-        motionSwitch(MotionLogic.BACK,"후면 카메라 사용 (OFF: 전면)",false)
-        motionSwitch(PersonPresenceLogic.ENABLED,"Google 사람 감지로 화면 유지",PersonPresenceLogic.DEFAULT_ENABLED)
-        label("켜짐: 화면이 켜져 있을 때 보이는 사람을 4초마다 확인합니다. 꺼짐: 기존 움직임 감지로 화면을 유지합니다.")
-        target.addView(styledButton("실시간 카메라 테스트 · 움직임 / 사람",true){
-            if(checkSelfPermission(Manifest.permission.CAMERA)!=PackageManager.PERMISSION_GRANTED){
-                requestPermissions(arrayOf(Manifest.permission.CAMERA),104)
-            }else openMotionPreview()
-        },LinearLayout.LayoutParams(-1,-2).apply{topMargin=dp(8)})
-        val sensitivity=label("감도 · "+p.getInt(MotionLogic.SENSITIVITY,60)+"%")
-        target.addView(SeekBar(this).apply{
-            max=99;progress=p.getInt(MotionLogic.SENSITIVITY,60).coerceIn(1,100)-1
-            progressTintList=ColorStateList.valueOf(accent);thumbTintList=ColorStateList.valueOf(accent)
-            setOnSeekBarChangeListener(object:SeekBar.OnSeekBarChangeListener{
-                override fun onProgressChanged(s:SeekBar?,v:Int,fromUser:Boolean){
-                    sensitivity.text="감도 · "+(v+1)+"%"
-                    if(fromUser)p.edit().putInt(MotionLogic.SENSITIVITY,v+1).apply()
-                }
-                override fun onStartTrackingTouch(s:SeekBar?){}
-                override fun onStopTrackingTouch(s:SeekBar?){}
-            })
-        })
-        fun choices(key:String,title:String,values:List<Int>,names:List<String>,default:Int){
-            label(title)
-            target.addView(Spinner(this).apply{
-                adapter=ArrayAdapter(this@DirectVoiceActivity,android.R.layout.simple_spinner_dropdown_item,names)
-                setSelection(values.indexOf(p.getInt(key,default)).takeIf{it>=0}?:values.indexOf(default))
-                onItemSelectedListener=object:android.widget.AdapterView.OnItemSelectedListener{
-                    override fun onItemSelected(parent:android.widget.AdapterView<*>?,view:android.view.View?,position:Int,id:Long){
-                        p.edit().putInt(key,values[position]).apply()
+        fun tune(key:String,title:String,min:Int,max:Int,default:Int,unit:String){
+            fun caption(v:Int)=title+" · "+(if(unit==" dB"&&v>0)"+" else "")+v+unit
+            val value=p.getInt(key,default).coerceIn(min,max)
+            val amount=label(caption(value))
+            target.addView(SeekBar(this).apply{
+                this.max=max-min;progress=value-min
+                progressTintList=ColorStateList.valueOf(accent);thumbTintList=ColorStateList.valueOf(accent)
+                setOnSeekBarChangeListener(object:SeekBar.OnSeekBarChangeListener{
+                    override fun onProgressChanged(s:SeekBar?,v:Int,fromUser:Boolean){
+                        amount.text=caption(v+min)
+                        if(fromUser)p.edit().putInt(key,v+min).apply()
                     }
-                    override fun onNothingSelected(parent:android.widget.AdapterView<*>?){}
-                }
+                    override fun onStartTrackingTouch(s:SeekBar?){}
+                    override fun onStopTrackingTouch(s:SeekBar?){WakeService.reloadTuning()}
+                })
             })
         }
-        choices(MotionLogic.INTERVAL,"분석 간격",listOf(200,300,500,1000,1500,2000),listOf("0.2초","0.3초","0.5초","1초","1.5초","2초"),500)
-        choices(MotionLogic.CONFIRM,"연속 감지 횟수 (오인식 방지)",listOf(1,2,3,4,5),listOf("1회","2회","3회","4회","5회"),2)
-        choices(MotionLogic.HOLD,"움직임 후 화면 유지",listOf(15,30,60,120,180,300),listOf("15초","30초","60초","2분","3분","5분"),60)
-        label("감도가 높을수록 작은 움직임에 반응합니다. Fotoo가 켜져 있거나 화면이 어두워진 상태에서도 움직임으로 정상 밝기와 유지 시간을 갱신합니다. 화면 유지 시간이 끝나면 Android 화면 꺼짐 설정이 적용됩니다. 음성 호출 및 HA 이용 중에는 카메라 화면 유지 잠금을 해제합니다.")
-        section("연결 및 권한")
+        tune(WakeTuning.SENSITIVITY,"호출어 민감도",0,100,50,"%")
+        tune(WakeTuning.GAIN,"호출어 마이크 게인",-6,12,0," dB")
+        label("민감도가 높으면 더 쉽게 반응하지만 오감지가 늘 수 있습니다. 게인은 호출어 감지에만 적용됩니다. Google 명령 인식의 마이크 입력은 Google이 관리합니다.")
+        section("음성 시험 · 기기 제어 없음")
+        voiceTestStatus=label(WakeService.testStatus,16f)
+        voiceTestMeter=ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal).apply{max=100;progress=0;progressTintList=ColorStateList.valueOf(accent)}
+        target.addView(voiceTestMeter,LinearLayout.LayoutParams(-1,dp(10)))
+        label("마이크 입력 레벨 · 호출어 시험 중 표시")
+        button("호출어 시험 · 20초"){launchVoiceDiagnostic(WakeTuning.LISTEN_TEST)}
+        button("Google 음성인식 시험 · 결과만 표시"){launchVoiceDiagnostic(WakeTuning.SPEECH_TEST)}
+        label("두 시험 모두 기기를 제어하지 않습니다. 호출어 시험은 로컬에서만 진행하며, Google 시험은 시험 문장을 Google 음성 서비스에서 인식합니다.")
+        testMode=CheckBox(this).apply{text="호출어 시험 모드 (HA 명령 전송 안 함)";setTextColor(fg);buttonTintList=ColorStateList.valueOf(accent);isChecked=p.getBoolean("wake_test_only",true);setOnCheckedChangeListener{_,on->p.edit().putBoolean("wake_test_only",on).apply()};target.addView(this)}
+        section("음성 출력 · 알림음")
+        label("음성 출력 장치 · HA 응답 및 인식 알림음")
+        val outputModes=listOf(RoutedVoiceAudio.INTERNAL,RoutedVoiceAudio.BLUETOOTH,RoutedVoiceAudio.SYSTEM)
+        target.addView(Spinner(this).apply{
+            adapter=ArrayAdapter(this@DirectVoiceActivity,android.R.layout.simple_spinner_dropdown_item,
+                listOf("Y700 내장 스피커 (기본)","블루투스 스피커","시스템 기본 출력"))
+            setSelection(outputModes.indexOf(RoutedVoiceAudio.mode(this@DirectVoiceActivity)).coerceAtLeast(0))
+            onItemSelectedListener=object:android.widget.AdapterView.OnItemSelectedListener{
+                override fun onItemSelected(parent:android.widget.AdapterView<*>?,view:android.view.View?,position:Int,id:Long){
+                    p.edit().putString(RoutedVoiceAudio.KEY,outputModes[position]).apply()
+                }
+                override fun onNothingSelected(parent:android.widget.AdapterView<*>?){}
+            }
+        })
+        val routeStatus=label(RoutedVoiceAudio.lastRoute)
+        button("음성 출력 시험 · 알림음"){
+            routeStatus.text="출력 장치 확인 중…"
+            val app=applicationContext
+            Thread({
+                val out=RoutedVoiceAudio(app)
+                try{out.playCue(VoicePcmCodec.cue(true,120))}finally{out.close()}
+                handler.post{if(!isFinishing&&!isDestroyed)routeStatus.text=RoutedVoiceAudio.lastRoute}
+            },"voice-route-test").start()
+        }
+        label("Slideshow 음성만 별도로 출력합니다. 멜론·유튜브는 Android 미디어 출력 설정을 그대로 따릅니다. 지정 경로를 확인하지 못하면 다른 스피커로 음성을 보내지 않습니다. Google 인식 서비스 자체의 시스템 소리는 별도입니다.")
+        section("홈 어시스턴트 · 연결 및 권한")
+        button("음성 명령 1회 실행"){launch("send_once")}
         status=label("준비",15f);auth=label("")
         label("HA HTTPS 주소")
         origin=EditText(this).apply{setSingleLine(true);inputType=InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI;setText(p.getString("remote_url",DEFAULT_HA_URL));target.addView(this)}
@@ -228,9 +234,18 @@ class DirectVoiceActivity:Activity(){
             if(WakeService.running){toast("먼저 대기를 중지하세요.");return@button}
             preview?.close();preview=VoiceWindow(this).also{it.begin(true);it.partial("거실 불");it.recognized("거실 불 켜 줘",0,true);it.answer("미리보기 · 기기 제어 없음");it.finish()}
         }
-        button("기본 디지털 어시스턴트 설정"){
-            try{startActivity(Intent(Settings.ACTION_VOICE_INPUT_SETTINGS))}catch(_:Exception){startActivity(Intent(Settings.ACTION_SETTINGS))}
-        }
+        target.addView(Switch(this).apply{
+            text="음성인식창 HA 구역 목록 표시";setTextColor(fg);isChecked=p.getBoolean("voice_show_areas",true)
+            setOnCheckedChangeListener{_,on->p.edit().putBoolean("voice_show_areas",on).apply()}
+        })
+        label("구역 전체 전등 명령은 Assist에 노출된 해당 구역의 사용 가능한 light만 제어합니다. 번호가 붙은 개별 전등 명령은 기존 방식으로 처리합니다.")
+        label("엔티티 이름 유사도 기준 (공백 차이는 항상 보정)")
+        val thresholds=listOf(70,80,90,95)
+        val thresholdGroup=RadioGroup(this).apply{orientation=RadioGroup.HORIZONTAL}
+        thresholds.forEach{v->thresholdGroup.addView(RadioButton(this).apply{id=1000+v;text=v.toString()+"%";setTextColor(fg);buttonTintList=ColorStateList.valueOf(accent)})}
+        thresholdGroup.check(1000+p.getInt("name_similarity",80).takeIf{it in thresholds}.let{it?:80})
+        thresholdGroup.setOnCheckedChangeListener{_,id->if(id-1000 in thresholds)p.edit().putInt("name_similarity",id-1000).apply()}
+        target.addView(thresholdGroup)
         section("Groq 정보 질문")
         val groqEnabled=Switch(this).apply{
             text="Groq 정보 질문 사용";setTextColor(fg)
@@ -239,7 +254,7 @@ class DirectVoiceActivity:Activity(){
         }
         target.addView(groqEnabled)
         val groqState=label(if(GroqKeyVault.configured(this))"API 키 저장됨" else "API 키 미등록")
-        label("오케이 나부로 단어 뜻, 일반 질문, 집 기준 오늘·내일 날씨와 뉴스 헤드라인을 물어보세요. 정보 질문 텍스트는 Groq로 전송합니다. 집 제어·멜론·유튜브는 기존 경로를 사용합니다.")
+        label("호출어를 말한 뒤 단어 뜻, 일반 질문, 집 기준 오늘·내일 날씨와 뉴스 헤드라인을 물어보세요. 정보 질문 텍스트는 Groq로 전송합니다. 집 제어·멜론·유튜브는 기존 경로를 사용합니다.")
         button("Groq API 키 등록 · 변경"){
             val input=EditText(this).apply{
                 hint="Groq API 키 (gsk_)";inputType=InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
@@ -266,47 +281,18 @@ class DirectVoiceActivity:Activity(){
                     catch(_:Exception){toast("Groq API 키를 삭제하지 못했습니다.")}
                 }.show()
         }
-        section("음성 인식 설정")
-        target.addView(Switch(this).apply{
-            text="음성인식창 HA 구역 목록 표시";setTextColor(fg);isChecked=p.getBoolean("voice_show_areas",true)
-            setOnCheckedChangeListener{_,on->p.edit().putBoolean("voice_show_areas",on).apply()}
+        section("디지털 액자")
+        frameStatus=label("○  준비",16f)
+        label("화면 켜짐 → Fotoo  ·  음성 호출 → HA")
+        controls({stopFrame()},{restartFrame()})
+        target.addView(Switch(this).apply {
+            text="Fotoo를 직접 열 때도 오버레이 표시";setTextColor(fg)
+            isChecked=p.getBoolean(FotooOverlayPolicy.DIRECT_KEY,true)
+            setOnCheckedChangeListener{_,on->p.edit().putBoolean(FotooOverlayPolicy.DIRECT_KEY,on).apply();FrameOverlayHost.refresh()}
         })
-        label("구역 전체 전등 명령은 Assist에 노출된 해당 구역의 사용 가능한 light만 제어합니다. 번호가 붙은 개별 전등 명령은 기존 방식으로 처리합니다.")
-        testMode=CheckBox(this).apply{text="호출어 시험 모드 (HA 명령 전송 안 함)";setTextColor(fg);buttonTintList=ColorStateList.valueOf(accent);isChecked=p.getBoolean("wake_test_only",true);setOnCheckedChangeListener{_,on->p.edit().putBoolean("wake_test_only",on).apply()};target.addView(this)}
-        label("음성 출력 장치 · HA 응답 및 인식 알림음")
-        val outputModes=listOf(RoutedVoiceAudio.INTERNAL,RoutedVoiceAudio.BLUETOOTH,RoutedVoiceAudio.SYSTEM)
-        target.addView(Spinner(this).apply{
-            adapter=ArrayAdapter(this@DirectVoiceActivity,android.R.layout.simple_spinner_dropdown_item,
-                listOf("Y700 내장 스피커 (기본)","블루투스 스피커","시스템 기본 출력"))
-            setSelection(outputModes.indexOf(RoutedVoiceAudio.mode(this@DirectVoiceActivity)).coerceAtLeast(0))
-            onItemSelectedListener=object:android.widget.AdapterView.OnItemSelectedListener{
-                override fun onItemSelected(parent:android.widget.AdapterView<*>?,view:android.view.View?,position:Int,id:Long){
-                    p.edit().putString(RoutedVoiceAudio.KEY,outputModes[position]).apply()
-                }
-                override fun onNothingSelected(parent:android.widget.AdapterView<*>?){}
-            }
-        })
-        val routeStatus=label(RoutedVoiceAudio.lastRoute)
-        button("음성 출력 시험 · 알림음"){
-            routeStatus.text="출력 장치 확인 중…"
-            val app=applicationContext
-            Thread({
-                val out=RoutedVoiceAudio(app)
-                try{out.playCue(VoicePcmCodec.cue(true,120))}finally{out.close()}
-                handler.post{if(!isFinishing&&!isDestroyed)routeStatus.text=RoutedVoiceAudio.lastRoute}
-            },"voice-route-test").start()
-        }
-        label("Slideshow 음성만 별도로 출력합니다. 멜론·유튜브는 Android 미디어 출력 설정을 그대로 따릅니다. 지정 경로를 확인하지 못하면 다른 스피커로 음성을 보내지 않습니다. Google 인식 서비스 자체의 시스템 소리는 별도입니다.")
-        label("엔티티 이름 유사도 기준 (공백 차이는 항상 보정)")
-        val thresholds=listOf(70,80,90,95)
-        val thresholdGroup=RadioGroup(this).apply{orientation=RadioGroup.HORIZONTAL}
-        thresholds.forEach{v->thresholdGroup.addView(RadioButton(this).apply{id=1000+v;text=v.toString()+"%";setTextColor(fg);buttonTintList=ColorStateList.valueOf(accent)})}
-        thresholdGroup.check(1000+p.getInt("name_similarity",80).takeIf{it in thresholds}.let{it?:80})
-        thresholdGroup.setOnCheckedChangeListener{_,id->if(id-1000 in thresholds)p.edit().putInt("name_similarity",id-1000).apply()}
-        target.addView(thresholdGroup)
-        button("구글 음성인식 시험 · 기기 제어 없음"){launch("test_once")}
-        button("음성 명령 1회 실행"){launch("send_once")}
-        label("호출어는 기기에서 처리합니다. 명령 음성은 Google 음성 서비스로 전송될 수 있습니다. 별도 모델 다운로드 없음.")
+        label("직접 실행 연동은 기존 ‘Slideshow 촬영 장소’ 접근성이 필요합니다. 액자·음성·카메라 서비스는 별개입니다.")
+        target.addView(styledButton("Fotoo 바로 실행",true){openFotoo()},LinearLayout.LayoutParams(-1,-2).apply{topMargin=dp(8)})
+        label("두 모드는 독립 실행됩니다. 액자 모드를 중지해도 음성 감지는 유지되며, 음성 감지를 중지해도 액자는 유지됩니다.")
         section("액자 설정")
         val launcher=Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
         val installed=packageManager.queryIntentActivities(launcher,0)
@@ -418,7 +404,74 @@ class DirectVoiceActivity:Activity(){
             p.edit().putString("frame_weather_entity",id).apply();toast("날씨 설정 저장")
         }
         label("Fotoo 전면에서만 표시됩니다. 사용 기록 접근 권한이 없으면 표시하지 않습니다. 날씨는 화면 표시 중 15분마다 갱신하며 화면이 꺼지면 갱신을 중단합니다.")
-        section("멜론 음악 연결")
+        section("카메라 움직임 감지")
+        motionStatus=label("○  중지",16f)
+        controls({stopMotion()},{startMotion()})
+        label("카메라 화면은 저장·전송하지 않습니다. 움직임이 감지되면 화면을 켭니다.")
+        section("카메라 감지 설정")
+        fun motionSwitch(key:String,title:String,default:Boolean){
+            target.addView(Switch(this).apply{
+                text=title;setTextColor(fg);isChecked=p.getBoolean(key,default)
+                setOnCheckedChangeListener{_,on->p.edit().putBoolean(key,on).apply();MotionService.settingsChanged()}
+            })
+        }
+        motionSwitch(MotionLogic.NIGHT,"야간 화면 끄기 · 카메라 중지",true)
+        fun timeSetting(key:String,title:String,default:Int){
+            val timeButton=styledButton(title+"  "+MotionLogic.minuteText(p.getInt(key,default)),false){}
+            timeButton.setOnClickListener{
+                val minute=p.getInt(key,default).coerceIn(0,1439)
+                android.app.TimePickerDialog(this,{_,h,m->
+                    p.edit().putInt(key,h*60+m).apply()
+                    timeButton.text=title+"  "+MotionLogic.minuteText(h*60+m)
+                    MotionService.settingsChanged()
+                },minute/60,minute%60,true).show()
+            }
+            target.addView(timeButton,LinearLayout.LayoutParams(-1,-2).apply{topMargin=dp(7)})
+        }
+        timeSetting(MotionLogic.START,"중지 시작",MotionLogic.DEFAULT_START)
+        timeSetting(MotionLogic.END,"감지 재개",MotionLogic.DEFAULT_END)
+        label("야간 시작 3초 뒤 그날 한 번 화면을 끕니다. 카메라 감지가 중지되어 있어도 작동합니다. Slideshow 촬영 장소 접근성이 필요하며, 보안 잠금이 있는 경우는 제외합니다.")
+        label("자정을 넘는 시간대도 지원합니다. 시작과 종료가 같으면 예약 중지를 적용하지 않습니다. 절전 상태에서는 재개가 지연될 수 있습니다.")
+        motionSwitch(MotionLogic.BACK,"후면 카메라 사용 (OFF: 전면)",false)
+        motionSwitch(PersonPresenceLogic.ENABLED,"Google 사람 감지로 화면 유지",PersonPresenceLogic.DEFAULT_ENABLED)
+        label("켜짐: 화면이 켜져 있을 때 보이는 사람을 4초마다 확인합니다. 꺼짐: 기존 움직임 감지로 화면을 유지합니다.")
+        target.addView(styledButton("실시간 카메라 테스트 · 움직임 / 사람",true){
+            if(checkSelfPermission(Manifest.permission.CAMERA)!=PackageManager.PERMISSION_GRANTED){
+                requestPermissions(arrayOf(Manifest.permission.CAMERA),104)
+            }else openMotionPreview()
+        },LinearLayout.LayoutParams(-1,-2).apply{topMargin=dp(8)})
+        val sensitivity=label("감도 · "+p.getInt(MotionLogic.SENSITIVITY,60)+"%")
+        target.addView(SeekBar(this).apply{
+            max=99;progress=p.getInt(MotionLogic.SENSITIVITY,60).coerceIn(1,100)-1
+            progressTintList=ColorStateList.valueOf(accent);thumbTintList=ColorStateList.valueOf(accent)
+            setOnSeekBarChangeListener(object:SeekBar.OnSeekBarChangeListener{
+                override fun onProgressChanged(s:SeekBar?,v:Int,fromUser:Boolean){
+                    sensitivity.text="감도 · "+(v+1)+"%"
+                    if(fromUser)p.edit().putInt(MotionLogic.SENSITIVITY,v+1).apply()
+                }
+                override fun onStartTrackingTouch(s:SeekBar?){}
+                override fun onStopTrackingTouch(s:SeekBar?){}
+            })
+        })
+        fun choices(key:String,title:String,values:List<Int>,names:List<String>,default:Int){
+            label(title)
+            target.addView(Spinner(this).apply{
+                adapter=ArrayAdapter(this@DirectVoiceActivity,android.R.layout.simple_spinner_dropdown_item,names)
+                setSelection(values.indexOf(p.getInt(key,default)).takeIf{it>=0}?:values.indexOf(default))
+                onItemSelectedListener=object:android.widget.AdapterView.OnItemSelectedListener{
+                    override fun onItemSelected(parent:android.widget.AdapterView<*>?,view:android.view.View?,position:Int,id:Long){
+                        p.edit().putInt(key,values[position]).apply()
+                    }
+                    override fun onNothingSelected(parent:android.widget.AdapterView<*>?){}
+                }
+            })
+        }
+        choices(MotionLogic.INTERVAL,"분석 간격",listOf(200,300,500,1000,1500,2000),listOf("0.2초","0.3초","0.5초","1초","1.5초","2초"),500)
+        choices(MotionLogic.CONFIRM,"연속 감지 횟수 (오인식 방지)",listOf(1,2,3,4,5),listOf("1회","2회","3회","4회","5회"),2)
+        choices(MotionLogic.HOLD,"움직임 후 화면 유지",listOf(15,30,60,120,180,300),listOf("15초","30초","60초","2분","3분","5분"),60)
+        label("감도가 높을수록 작은 움직임에 반응합니다. Fotoo가 켜져 있거나 화면이 어두워진 상태에서도 움직임으로 정상 밝기와 유지 시간을 갱신합니다. 화면 유지 시간이 끝나면 Android 화면 꺼짐 설정이 적용됩니다. 음성 호출 및 HA 이용 중에는 카메라 화면 유지 잠금을 해제합니다.")
+        section("음악 · 멜론 및 유튜브")
+        label("유튜브에서 곡명 틀어줘 · Morphe 우선 재생 / 검색 · 유튜브 꺼줘로 이전 화면 복귀")
         button("웹 검색 보정 API 키 설정"){musicSearchKeyDialog()}
         label("키가 없어도 멜론 자체 검색과 일부 표기 보정은 작동합니다. 등록하면 멜론 곡을 찾지 못할 때만 곡명·가수 검색어를 카카오(다음)에 보냅니다.")
         target.addView(Switch(this).apply{
@@ -621,6 +674,17 @@ class DirectVoiceActivity:Activity(){
         if(old!=url)AuthVault.clear(this)
         prefs(this).edit().putString("remote_url",url).apply()
         return true
+    }
+    private fun launchVoiceDiagnostic(action:String){
+        if(MasterPause.paused(this)){toast("먼저 전체 일시중지를 해제하세요.");return}
+        if(checkSelfPermission(Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED){
+            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO),101);toast("마이크 허용 후 시험을 눌러 주세요.");return
+        }
+        if(action==WakeTuning.SPEECH_TEST&&GoogleSpeech.component(this)==null){toast("Google 음성인식 서비스를 찾지 못했습니다.");return}
+        if(action==WakeTuning.SPEECH_TEST&&!Settings.canDrawOverlays(this)){toast("먼저 음성제어 창 표시 권한을 허용하세요.");return}
+        voiceTestStatus.text="시험 준비 중…"
+        try{startForegroundService(Intent(this,WakeService::class.java).setAction(action))}
+        catch(_:Exception){voiceTestStatus.text="음성 시험을 시작하지 못했습니다."}
     }
     private fun launch(action:String){
         if(MasterPause.paused(this)){toast("먼저 전체 일시중지를 해제하세요.");return}
