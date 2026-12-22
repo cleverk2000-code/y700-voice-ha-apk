@@ -133,6 +133,12 @@ class WakeTuningTest {
         }
     }
 
+    @Test fun stereoFailurePreferablyKeepsVerifiedNoiseSuppression() {
+        assertEquals(WakeFrontEndProfile.MONO_NS,WakeFrontEndProfile.recover(WakeFrontEndProfile.STEREO_NS))
+        assertEquals(WakeFrontEndProfile.LEGACY,WakeFrontEndProfile.recover(WakeFrontEndProfile.MONO_NS))
+        assertEquals(WakeFrontEndProfile.LEGACY,WakeFrontEndProfile.recover(WakeFrontEndProfile.LEGACY))
+    }
+
     @Test fun zeroInputTriggersFallbackWithoutTreatingQuietNoiseAsSilence(){
         val watchdog=WakeInputWatchdog()
         repeat(124){assertTrue(watchdog.observe(shortArrayOf(0,0)))}

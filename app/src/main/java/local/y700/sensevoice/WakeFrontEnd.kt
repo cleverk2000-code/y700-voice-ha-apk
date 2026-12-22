@@ -8,12 +8,37 @@ internal enum class WakeFrontEndProfile(val id:String,val label:String,val chann
     STEREO_NS("stereo_ns","스테레오 채널 검증 + 잡음 억제",2,-15);
     companion object{
         const val KEY="wake_frontend_profile"
+        fun recover(profile:WakeFrontEndProfile)=if(profile==STEREO_NS)MONO_NS else LEGACY
         val production=listOf(STEREO_NS,LEGACY,MONO_NS)
         fun preference(id:String?,model:String)=
             if(id==null&&model.equals("TB320FC",ignoreCase=true))STEREO_NS
             else production.firstOrNull{it.id==id}?:LEGACY
     }
 }
+
+internal enum class WakeRouteIssue(val label:String){
+    PLATFORM("지원하지 않는 Android 버전"),
+    BUFFER_FORMAT("요청한 마이크 형식을 지원하지 않습니다."),
+    BUILD_RECORD("마이크 입력을 열지 못했습니다."),
+    CLIENT_FORMAT("요청한 앱 입력 형식을 받지 못했습니다."),
+    START_RECORD("마이크 녹음 시작에 실패했습니다."),
+    CONFIG_PENDING("Android 입력 경로 정보를 아직 받지 못했습니다."),
+    CONFIG_QUERY("Android 입력 경로 정보를 확인하지 못했습니다."),
+    SESSION("녹음 세션이 변경됐습니다."),
+    SILENCED("Android에서 마이크 입력이 차단됐습니다."),
+    SOURCE("다른 Android 녹음 소스가 사용 중입니다."),
+    DEVICE_CHANNELS("기기가 요청한 수의 입력 채널을 제공하지 않습니다."),
+    DEVICE_PENDING("입력 장치 정보를 아직 받지 못했습니다."),
+    OTHER_DEVICE("내장 마이크가 아닌 장치가 선택됐습니다."),
+    READ_FAILURE("마이크 입력을 읽지 못했습니다."),
+    ZERO_INPUT("입력이 계속 디지털 무음입니다."),
+    NATIVE_INITIALIZE("전처리 초기화에 실패했습니다."),
+    NATIVE_PROCESS("전처리 실행이 중단됐습니다."),
+    NATIVE_LINK("전처리 라이브러리를 사용할 수 없습니다."),
+    DETECTOR("호출어 감지기에 오류가 발생했습니다.")
+}
+
+internal class WakeRouteFailure(val issue:WakeRouteIssue):IllegalStateException(issue.label)
 
 /** Catch a stream feeding digital zeros, not normal low-level room noise. */
 internal class WakeInputWatchdog{
