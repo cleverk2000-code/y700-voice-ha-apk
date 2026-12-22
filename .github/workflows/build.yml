@@ -61,6 +61,10 @@ jobs:
           get LICENSE.md app/src/main/assets/third_party/HA-android-LICENSE.md 261eeb9e9f8b2b4b0d119366dda99c6fd7d35c64
           printf '%s\n' "Unmodified microWakeWord engine from Home Assistant Android, commit $REF, Apache-2.0. Okay Nabu model: Kevin Ahrendt; original metadata included." > app/src/main/assets/third_party/NOTICE.txt
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;29.0.14206865" "cmake;3.22.1"
+      - name: Prepare pinned Xiph SpeexDSP frontend
+        run: bash scripts/prepare-y700-afe.sh
+      - name: Test portable AFE signal handling
+        run: bash scripts/test-y700-afe.sh
       - name: Fetch pinned English pronunciation dictionary and license
         run: |
           set -euo pipefail
@@ -175,6 +179,9 @@ jobs:
           set -euo pipefail
           mkdir -p unsigned
           cp app/build/outputs/apk/release/app-release-unsigned.apk unsigned/slideshow.apk
+          unzip -Z1 unsigned/slideshow.apk > "$RUNNER_TEMP/slideshow-entries"
+          grep -Fxq lib/arm64-v8a/liby700voiceafe.so "$RUNNER_TEMP/slideshow-entries"
+          grep -Fxq assets/third_party/SpeexDSP-COPYING.txt "$RUNNER_TEMP/slideshow-entries"
           unzip -p unsigned/slideshow.apk assets/motion/person-vww.tflite | sha256sum | grep -F 77cac99d46416295fc3ec9cf752dec8e0c8aafd9421475da6c86439aee22e1c4
           unzip -p unsigned/slideshow.apk assets/motion/preview-efficientdet.tflite | sha256sum | grep -F 0720bf247bd76e6594ea28fa9c6f7c5242be774818997dbbeffc4da460c723bb
           cp haonly/build/outputs/apk/release/haonly-release-unsigned.apk unsigned/ha-voice.apk

@@ -5,10 +5,15 @@ import kotlin.math.log10
 import kotlin.math.roundToInt
 
 /** Stereo numbers are AudioRecord channels, never physical microphone labels. */
-internal enum class WakeMicTrialRoute(val id:String,val label:String,val channels:Int) {
+internal enum class WakeMicTrialRoute(val id:String,val label:String,val channels:Int,
+    val frontEnd:WakeFrontEndProfile=WakeFrontEndProfile.LEGACY) {
     ORIGINAL("vr_mono","기본 음성인식 모노",1),
     STEREO("vr_stereo","스테레오 두 채널 동시 비교",2),
+    VERIFIED("verify","채널 검증 · 소음 억제 끔",2,WakeFrontEndProfile.VERIFIED),
+    MONO_NS("ns_mono","모노 잡음 억제 · 시험",1,WakeFrontEndProfile.MONO_NS),
+    STEREO_NS("ns_stereo","채널 검증 + 잡음 억제 · 시험",2,WakeFrontEndProfile.STEREO_NS),
     COMMUNICATION("vc_mono","통화용 모노 · 실험",1);
+    val reportChannels get()=if(frontEnd==WakeFrontEndProfile.LEGACY)channels else 1
 
     fun copyMono(input:ShortArray,output:ShortArray,channel:Int=0){
         require(channel in 0 until channels&&input.size==output.size*channels)
@@ -19,6 +24,7 @@ internal enum class WakeMicTrialRoute(val id:String,val label:String,val channel
     companion object {
         const val EXTRA="mic_trial_route"
         fun decode(id:String?)=entries.firstOrNull{it.id==id}?:ORIGINAL
+        fun forFrontEnd(profile:WakeFrontEndProfile)=entries.first{it.frontEnd==profile}
     }
 }
 
@@ -64,7 +70,7 @@ internal class WakeMicTrial(val route:WakeMicTrialRoute,val requestedAt:Long) {
         private set
     var frames=0
         private set
-    val channel=List(route.channels){WakeMicChannel()}
+    val channel=List(route.reportChannels){WakeMicChannel()}
     val endsAt:Long get()=startedAt?.plus(WakeTuning.TEST_MS)?:requestedAt+12_000L
     fun start(now:Long){check(startedAt==null);startedAt=now}
     fun inTime(now:Long)=now<endsAt

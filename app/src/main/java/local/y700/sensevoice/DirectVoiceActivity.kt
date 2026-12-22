@@ -197,6 +197,23 @@ class DirectVoiceActivity:Activity(){
         tune(WakeTuning.SENSITIVITY,"호출어 민감도",0,100,50,"%")
         tune(WakeTuning.GAIN,"호출어 마이크 게인",-6,12,0," dB")
         label("민감도가 높으면 더 쉽게 반응하지만 오감지가 늘 수 있습니다. 게인은 호출어 감지에만 적용됩니다. Google 명령 인식의 마이크 입력은 Google이 관리합니다.")
+        label("호출어 전처리 · Sherpa 전용")
+        val afeProfiles=WakeFrontEndProfile.production
+        target.addView(Spinner(this).apply{
+            adapter=ArrayAdapter(this@DirectVoiceActivity,android.R.layout.simple_spinner_dropdown_item,afeProfiles.map{it.label})
+            setSelection(afeProfiles.indexOf(WakeFrontEndProfile.preference(p.getString(WakeFrontEndProfile.KEY,null),Build.MODEL)))
+            onItemSelectedListener=object:android.widget.AdapterView.OnItemSelectedListener{
+                override fun onItemSelected(parent:android.widget.AdapterView<*>?,view:View?,position:Int,id:Long){
+                    val selected=afeProfiles.getOrNull(position)?:return
+                    if(WakeFrontEndProfile.preference(p.getString(WakeFrontEndProfile.KEY,null),Build.MODEL)!=selected){
+                        p.edit().putString(WakeFrontEndProfile.KEY,selected.id).apply()
+                        WakeService.reloadTuning()
+                    }
+                }
+                override fun onNothingSelected(parent:android.widget.AdapterView<*>?){}
+            }
+        })
+        label("Y700에서는 스테레오 잡음 억제를 사용합니다. 호출어 감지 뒤 약 0.1초 동안 선택한 입력을 확인하며, 입력 오류가 있으면 기존 입력으로 돌아갑니다. 원래 방식은 ‘기존 입력’에서 선택할 수 있습니다.")
         section("음성 시험 · 기기 제어 없음")
         voiceTestStatus=label(WakeService.testStatus,16f)
         voiceTestMeter=ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal).apply{max=100;progress=0;progressTintList=ColorStateList.valueOf(accent)}

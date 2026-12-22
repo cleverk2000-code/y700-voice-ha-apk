@@ -20,3 +20,5 @@ app/src/test/resources/cmudict.dict
 
 app/libs/sherpa-onnx-kws.aar
 app/src/main/assets/wake-ko/
+
+app/src/main/afe/vendor/

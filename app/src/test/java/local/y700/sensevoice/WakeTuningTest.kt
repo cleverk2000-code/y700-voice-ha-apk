@@ -118,6 +118,51 @@ class WakeTuningTest {
         assertEquals(2,first.hits)
         assertEquals(0,second.hits)
     }
+    @Test fun productionFrontEndDefaultIsScopedAndReversible(){
+        assertEquals(WakeFrontEndProfile.STEREO_NS,WakeFrontEndProfile.preference(null,"TB320FC"))
+        assertEquals(WakeFrontEndProfile.LEGACY,WakeFrontEndProfile.preference(null,"other tablet"))
+        assertEquals(WakeFrontEndProfile.LEGACY,WakeFrontEndProfile.preference("legacy","TB320FC"))
+        assertEquals(WakeFrontEndProfile.LEGACY,WakeFrontEndProfile.preference("unknown","TB320FC"))
+        assertEquals(WakeFrontEndProfile.LEGACY,WakeFrontEndProfile.preference("verified","TB320FC"))
+        assertEquals(WakeFrontEndProfile.MONO_NS,WakeFrontEndProfile.preference("mono_ns","TB320FC"))
+        for(p in WakeFrontEndProfile.entries){
+            val route=WakeMicTrialRoute.forFrontEnd(p)
+            assertEquals(p.channels,route.channels)
+            assertEquals(1,route.reportChannels)
+            assertEquals(p,route.frontEnd)
+        }
+    }
+
+    @Test fun zeroInputTriggersFallbackWithoutTreatingQuietNoiseAsSilence(){
+        val watchdog=WakeInputWatchdog()
+        repeat(124){assertTrue(watchdog.observe(shortArrayOf(0,0)))}
+        assertFalse(watchdog.observe(shortArrayOf(0,0)))
+        assertTrue(watchdog.observe(shortArrayOf(0,1)))
+        repeat(124){assertTrue(watchdog.observe(shortArrayOf(0,0)))}
+        assertFalse(watchdog.observe(shortArrayOf(0,0)))
+    }
+
+    @Test fun candidateVerificationDoesNotRequireTwoKeywordsAndWaitsFiveFrames(){
+        val mono=WakeChannelVerifier(1)
+        assertTrue(mono.feed(0,false,true))
+        assertFalse(mono.feed(0,true,false))
+        val stereo=WakeChannelVerifier(2)
+        assertFalse(stereo.feed(1,true,true))
+        repeat(4){assertFalse(stereo.feed(1,true,false))}
+        assertTrue(stereo.feed(1,true,false))
+        assertFalse(stereo.feed(1,true,false))
+    }
+
+    @Test fun verifierRejectsChannelChangeAndMissingSpeechEvidence(){
+        val v=WakeChannelVerifier(2)
+        assertFalse(v.feed(0,true,true))
+        repeat(4){assertFalse(v.feed(0,true,false))}
+        assertFalse(v.feed(0,false,false))
+        assertFalse(v.feed(0,true,true))
+        assertFalse(v.feed(1,true,false))
+        repeat(6){assertFalse(v.feed(1,true,false))}
+    }
+
     @Test fun generatedModelVocabularyMatchesDefaultPhrase(){
         val files=listOf(File("src/main/assets/wake-ko/pieces.tsv"),File("app/src/main/assets/wake-ko/pieces.tsv"))
         val vocab=files.first{it.isFile}
