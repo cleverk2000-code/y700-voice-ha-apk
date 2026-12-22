@@ -11,6 +11,8 @@ internal object WakeTuning {
     const val SHERPA="sherpa"
     const val NABU="nabu"
     const val DEFAULT_PHRASE="아리야"
+    const val ARIYA_HELPER="ariya_wake_helper"
+    fun useAriyaHelper(engine:String?,rawPhrase:String,enabled:Boolean)=enabled&&engine==SHERPA&&phrase(rawPhrase)==DEFAULT_PHRASE
     const val LISTEN_TEST="settings_kws_test"
     const val SPEECH_TEST="settings_stt_test"
     const val TEST_MS=20_000L

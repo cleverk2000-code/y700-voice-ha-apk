@@ -16,6 +16,10 @@ fetch "$hf/tokens.txt" "$root/tokens.txt" 5ba64ac2c01404eb94393c844f8b009dff396d
 scratch="$(mktemp -d)"
 trap 'rm -rf "$scratch"' EXIT
 fetch "$hf/bpe.model" "$scratch/bpe.model" 093fff9881e5192bd5ee69675f91c283ea9eef8b411bb24708bdc2671214dd99
+oww=https://github.com/dscripka/openWakeWord/releases/download/v0.5.1
+fetch "$oww/melspectrogram.tflite" "$root/ariya-mel.tflite" 96fa0adccb6e8cf95cb14465409a1a2898ee4a96a85bb9ed3c7eb0e68bf163e8
+fetch "$oww/embedding_model.tflite" "$root/ariya-embedding.tflite" c0aea21eb84a4ce90a08c870da41b7a7173b45269e6a3207c71d67c40f3a59d8
+printf '%s  %s\n' 46e182a6ea3bdda4bbcae929f8e53a545cfa4579f9aef9cccd4664bdae668e33 app/src/main/assets/wake-models/ariya-weights-v1.bin | sha256sum -c -
 python3 -m venv "$scratch/env"
 "$scratch/env/bin/pip" -q install "sentencepiece==0.2.1"
 "$scratch/env/bin/python" - "$scratch/bpe.model" "$root" <<'PY'
@@ -39,4 +43,16 @@ cat > app/src/main/assets/third_party/Sherpa-KWS-NOTICE <<'TXT'
 sherpa-onnx Android SDK, v2.0.4 (Apache-2.0), https://github.com/k2-fsa/sherpa-onnx
 Korean streaming KWS weights and tokenizer: kairess/ko-kws-zipformer-tiny, revision c2430dd975019802a68077e0fc4dd0521ae193e9 (Apache-2.0).
 https://huggingface.co/kairess/ko-kws-zipformer-tiny
+TXT
+cat > app/src/main/assets/third_party/Ariya-Wake-NOTICE <<'TXT'
+Mel and speech embedding feature extractors: openWakeWord v0.5.1 (David Scripka and contributors).
+https://github.com/dscripka/openWakeWord/tree/v0.5.1
+Redistributed unchanged for noncommercial use under CC BY-NC-SA 4.0, conservatively following the upstream model terms.
+https://creativecommons.org/licenses/by-nc-sa/4.0/legalcode.en
+See the separate wake-models/NOTICE.txt bundled with the learned asset. The app code's existing license is not changed.
+Google's underlying speech_embedding/1 is Apache 2.0. No openWakeWord trained wake classifier is included.
+The packaged Ariya classifier was trained separately for offline personal use on synthetic Korean voice clips and FLEURS Korean speech negatives.
+SNAP Korean 22K TTS model: softguy777, Apache 2.0: https://huggingface.co/softguy777/snap_piper_korean_22k
+Google Research / FLEURS contributors, CC BY 4.0: https://huggingface.co/datasets/google/fleurs
+No speech recordings are bundled. Evaluation KSS Piper clips were not used to fit the classifier.
 TXT

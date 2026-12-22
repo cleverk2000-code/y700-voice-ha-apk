@@ -9,6 +9,7 @@ import android.media.*
 import android.os.*
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import android.util.Log
 import io.homeassistant.companion.android.microwakeword.MicroWakeWord
 import okhttp3.*
 import okhttp3.MediaType.Companion.toMediaType
@@ -430,7 +431,18 @@ class WakeService:Service(){
                             override fun reset(){wake.reset()}
                             override fun close(){wake.close()}
                         }
-                    }else SherpaWakeDetector(this,callName,sensitivity)
+                    }else {
+                        val primary=SherpaWakeDetector(this,callName,sensitivity)
+                        val enabled=WakeTuning.useAriyaHelper(
+                            p.getString(WakeTuning.MODE,WakeTuning.SHERPA),callName,
+                            p.getBoolean(WakeTuning.ARIYA_HELPER,true)
+                        )
+                        val trained=if(enabled)runCatching{AriyaEmbeddedDetector.create(this,sensitivity)}
+                            .onSuccess{Log.i("Y700Ariya","Local supplement ready; primary Sherpa unchanged")}
+                            .onFailure{Log.w("Y700Ariya","Helper unavailable; primary Sherpa remains active ("+it.javaClass.simpleName+")")}
+                            .getOrNull() else null
+                        if(trained!=null)AriyaWakeDetector(primary,trained) else primary
+                    }
                     loaded=revision
                 }
                 val activeDetector=requireNotNull(detector)

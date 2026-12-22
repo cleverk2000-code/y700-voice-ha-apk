@@ -144,6 +144,21 @@ class DirectVoiceActivity:Activity(){
         }
         target.addView(phrase)
         val phraseStatus=label("현재 호출어: "+(if(p.getString(WakeTuning.MODE,WakeTuning.SHERPA)==WakeTuning.NABU)"오케이 나부" else p.getString(WakeTuning.PHRASE,WakeTuning.DEFAULT_PHRASE)))
+        fun canUseAriyaHelper()=WakeTuning.useAriyaHelper(
+            p.getString(WakeTuning.MODE,WakeTuning.SHERPA),
+            p.getString(WakeTuning.PHRASE,WakeTuning.DEFAULT_PHRASE)?:WakeTuning.DEFAULT_PHRASE,
+            true
+        )
+        val ariyaHelper=Switch(this).apply{
+            text="아리야 보강 감지"
+            setTextColor(fg)
+            isChecked=p.getBoolean(WakeTuning.ARIYA_HELPER,true)
+            isEnabled=canUseAriyaHelper()
+            setOnCheckedChangeListener{_,on->
+                p.edit().putBoolean(WakeTuning.ARIYA_HELPER,on).apply()
+                WakeService.reloadTuning()
+            }
+        }
         button("호출어 설정 저장"){
             val selected=engines[engine.selectedItemPosition.coerceIn(0,engines.lastIndex)]
             val normalized=WakeTuning.phrase(phrase.text.toString())
@@ -154,7 +169,10 @@ class DirectVoiceActivity:Activity(){
             if(normalized!=null)edit.putString(WakeTuning.PHRASE,normalized)
             edit.apply();WakeService.reloadTuning()
             phraseStatus.text="현재 호출어: "+(if(selected==WakeTuning.NABU)"오케이 나부" else normalized)
+            ariyaHelper.isEnabled=canUseAriyaHelper()
         }
+        target.addView(ariyaHelper)
+        label("정확히 ‘아리야’를 쓸 때만 적용합니다. 끄면 기존 한국어 인식만 사용합니다.")
         fun tune(key:String,title:String,min:Int,max:Int,default:Int,unit:String){
             fun caption(v:Int)=title+" · "+(if(unit==" dB"&&v>0)"+" else "")+v+unit
             val value=p.getInt(key,default).coerceIn(min,max)

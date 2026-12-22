@@ -1,0 +1,27 @@
+아리야 보강 감지 모델 — model-only notice, noncommercial use
+
+Feature assets, unchanged from David Scripka and contributors, openWakeWord v0.5.1:
+- melspectrogram.tflite (packaged as ariya-mel.tflite)
+- embedding_model.tflite (packaged as ariya-embedding.tflite)
+Source/release: https://github.com/dscripka/openWakeWord/releases/tag/v0.5.1
+Upstream license statement: https://github.com/dscripka/openWakeWord/tree/v0.5.1#license
+Google's source speech_embedding/1 model is Apache 2.0; the feature assets above
+follow the more conservative upstream included-model terms for redistribution.
+
+The two feature assets and this package's separately trained ariya-weights-v1.bin
+are distributed for noncommercial use under Creative Commons Attribution-
+NonCommercial-ShareAlike 4.0 International:
+https://creativecommons.org/licenses/by-nc-sa/4.0/legalcode.en
+This notice covers only the named model assets. It does not change the app code's
+existing license, and does not claim a license for commercial use.
+
+Ariya weights: new wakeword classifier trained on synthetic Korean speech and
+separate natural speech negatives, using the frozen available feature extractors.
+The feature extractors were not fine-tuned. Training inputs attributed to:
+- softguy777, SNAP Piper Korean 22K, Apache 2.0:
+  https://huggingface.co/softguy777/snap_piper_korean_22k
+- Google Research / FLEURS contributors, Korean FLEURS speech, CC BY 4.0:
+  https://huggingface.co/datasets/google/fleurs
+  https://creativecommons.org/licenses/by/4.0/
+No raw speech, user recordings, third-party wake classifiers, or account material
+is bundled. The independent KSS TTS evaluation voice was not training data.
