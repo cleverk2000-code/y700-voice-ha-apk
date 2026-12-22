@@ -4,14 +4,14 @@ package local.y700.sensevoice
 internal enum class WakeFrontEndProfile(val id:String,val label:String,val channels:Int,val suppression:Int){
     LEGACY("legacy","기존 입력",1,0),
     VERIFIED("verified","채널 검증 · 소음 억제 끔",2,0),
-    MONO_NS("mono_ns","모노 잡음 억제 · 비교용",1,-15),
-    STEREO_NS("stereo_ns","스테레오 채널 검증 + 잡음 억제",2,-15);
+    MONO_NS("mono_ns","모노 잡음 억제",1,-15),
+    STEREO_NS("stereo_ns","스테레오 채널 검증 + 잡음 억제 · 선택",2,-15);
     companion object{
         const val KEY="wake_frontend_profile"
         fun recover(profile:WakeFrontEndProfile)=if(profile==STEREO_NS)MONO_NS else LEGACY
-        val production=listOf(STEREO_NS,LEGACY,MONO_NS)
+        val production=listOf(MONO_NS,LEGACY,STEREO_NS)
         fun preference(id:String?,model:String)=
-            if(id==null&&model.equals("TB320FC",ignoreCase=true))STEREO_NS
+            if(id==null&&model.equals("TB320FC",ignoreCase=true))MONO_NS
             else production.firstOrNull{it.id==id}?:LEGACY
     }
 }
@@ -31,7 +31,6 @@ internal enum class WakeRouteIssue(val label:String){
     DEVICE_PENDING("입력 장치 정보를 아직 받지 못했습니다."),
     OTHER_DEVICE("내장 마이크가 아닌 장치가 선택됐습니다."),
     READ_FAILURE("마이크 입력을 읽지 못했습니다."),
-    ZERO_INPUT("입력이 계속 디지털 무음입니다."),
     NATIVE_INITIALIZE("전처리 초기화에 실패했습니다."),
     NATIVE_PROCESS("전처리 실행이 중단됐습니다."),
     NATIVE_LINK("전처리 라이브러리를 사용할 수 없습니다."),
@@ -40,12 +39,26 @@ internal enum class WakeRouteIssue(val label:String){
 
 internal class WakeRouteFailure(val issue:WakeRouteIssue):IllegalStateException(issue.label)
 
-/** Catch a stream feeding digital zeros, not normal low-level room noise. */
-internal class WakeInputWatchdog{
+/** An intact Android route that returns full, zero-valued frames is quiet,
+ * not a capture failure. Observe transitions without changing the profile. */
+internal class WakeInputPresence{
+    enum class Event{ CONTINUE, FIRST_SIGNAL, QUIET, RESUMED }
     private var zeroFrames=0
-    fun observe(samples:ShortArray):Boolean{
-        if(samples.any{it.toInt()!=0})zeroFrames=0 else zeroFrames++
-        return zeroFrames<125
+    var signalSeen=false
+        private set
+    fun observe(samples:ShortArray):Event{
+        if(samples.any{it.toInt()!=0}){
+            val event=when{
+                !signalSeen->Event.FIRST_SIGNAL
+                zeroFrames>=125->Event.RESUMED
+                else->Event.CONTINUE
+            }
+            zeroFrames=0
+            signalSeen=true
+            return event
+        }
+        if(zeroFrames<126)zeroFrames++
+        return if(zeroFrames==125)Event.QUIET else Event.CONTINUE
     }
 }
 

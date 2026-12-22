@@ -3,8 +3,11 @@
 This is a source-level architectural adaptation of Waveshare's official
 ESP32-S3-AUDIO-Board examples, not an ESP-SR binary port. The original input
 uses Android VOICE_RECOGNITION, 16 kHz mono. For Sherpa on TB320FC, a previously
-unset preference now selects stereo verification and Speex noise suppression.
-Choose '기존 입력' to keep the original path; other models still default to it. Existing Sherpa wake words,
+unset preference selects Speex suppression on this same mono capture. Stereo
+remains explicit opt-in: the TB320FC system advertised a mono hardware route
+when the normal background service requested stereo. This differs from the
+temporary foreground probe, which received stereo. Choose '기존 입력' to
+disable the enhancement; other models still default to the original path. Existing Sherpa wake words,
 the trained exact-phrase Aria supplement, Google command recognition, TTS,
 and HA actions retain their existing roles.
 
@@ -47,10 +50,13 @@ saved, uploaded, or played by this feature.
 
 Adjustments can be tried in the existing silent 20-second wake test before
 changing standby. Match distance, position, background noise and number
-of calls. Missing native support, audio route/format mismatch, capture errors
-or 2.5 seconds of raw all-zero PCM automatically restore original standby.
-The raw check does not treat valid quiet PCM or intentionally suppressed
-output as an input failure. The UI status reports the fallback.
+of calls. Missing native support, an invalid Android route/format, capture
+errors, or platform-silenced input trigger the original-route fallback.
+A valid stream can return quiet or digital-zero PCM without being a transport
+failure; the verified microphone remains open and continues processing,
+rather than cycling routes. Logs distinguish first signal, valid quiet, and
+600 continuously processed frames (12 seconds nominal). The UI reports any
+actual fallback.
 
 ## Dependency and deterministic build
 

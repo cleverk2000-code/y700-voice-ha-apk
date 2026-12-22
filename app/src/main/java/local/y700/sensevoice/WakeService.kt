@@ -485,10 +485,17 @@ class WakeService:Service(){
         }
         return if(trained!=null)AriyaWakeDetector(primary,trained) else primary
     }
-    /** The same public Builder + context configuration that passed the tablet's
-     * readiness probe. Original mono still uses its unchanged legacy path. */
+    /** Mono Speex uses exactly the original Y700 VOICE_RECOGNITION capture.
+     * Builder/context is reserved for a separately validated stereo route. */
     private fun buildFrontEndRecorder(route:WakeMicTrialRoute):AudioRecord{
         if(Build.VERSION.SDK_INT<29)throw WakeRouteFailure(WakeRouteIssue.PLATFORM)
+        if(route==WakeMicTrialRoute.MONO_NS){
+            val original=try{openRecorder(null)}
+                catch(_:Exception){throw WakeRouteFailure(WakeRouteIssue.BUILD_RECORD)}
+            if(original.channelCount!=1||original.sampleRate!=16000||original.audioFormat!=AudioFormat.ENCODING_PCM_16BIT)
+                throw WakeRouteFailure(WakeRouteIssue.CLIENT_FORMAT)
+            return original
+        }
         val source=micTrialSource(route)
         val mask=if(route.channels==2)AudioFormat.CHANNEL_IN_STEREO else AudioFormat.CHANNEL_IN_MONO
         val min=AudioRecord.getMinBufferSize(16000,mask,AudioFormat.ENCODING_PCM_16BIT)
@@ -575,8 +582,12 @@ class WakeService:Service(){
                 report(phrase+" · "+profile.label+" 준비 중")
                 val record=openReadyFrontEndRecorder(route,front.input,::current)?:return false
                 trial?.start(SystemClock.elapsedRealtime())
-                val watchdog=WakeInputWatchdog()
-                var active=false
+                report(phrase+" 대기 · "+profile.label)
+                val presence=WakeInputPresence()
+                var stableFrames=0
+                var stableReported=false
+                var quietReported=false
+                var resumedReported=false
                 var nextCheck=0L
                 var nextMeter=0L
                 var routeBlockedAt:Long?=null
@@ -593,7 +604,12 @@ class WakeService:Service(){
                     if(now>=nextCheck){
                         val issue=frontEndRouteIssue(record,route)
                         if(issue!=null){
-                            if(routeBlockedAt==null){routeBlockedAt=now;detector.reset()}
+                            if(routeBlockedAt==null){
+                                routeBlockedAt=now
+                                stableFrames=0
+                                stableReported=false
+                                detector.reset()
+                            }
                             if(now-requireNotNull(routeBlockedAt)>=650L)throw WakeRouteFailure(issue)
                             // Do not run detection while the route is unverified.
                             continue
@@ -601,14 +617,25 @@ class WakeService:Service(){
                         routeBlockedAt=null
                         nextCheck=now+1200L
                     }
-                    if(trial==null&&!watchdog.observe(front.input))throw WakeRouteFailure(WakeRouteIssue.ZERO_INPUT)
-                    val hasSignal=!active&&front.input.any{it.toInt()!=0}
+                    val event=presence.observe(front.input)
                     try{front.advance()}catch(_:Exception){throw WakeRouteFailure(WakeRouteIssue.NATIVE_PROCESS)}
-                    if(hasSignal){
-                        active=true
-                        report(phrase+" 대기 · "+profile.label)
-                        Log.i("Y700AFE","AFE_ACTIVE route="+route.id+
+                    when(event){
+                        WakeInputPresence.Event.FIRST_SIGNAL->Log.i("Y700AFE","AFE_ACTIVE route="+route.id+
                             " source="+micTrialSource(route)+" channels="+route.channels+" pcm_hz=16000")
+                        WakeInputPresence.Event.QUIET->if(!quietReported){
+                            quietReported=true
+                            Log.i("Y700AFE","AFE_QUIET_VALID route="+route.id)
+                        }
+                        WakeInputPresence.Event.RESUMED->if(!resumedReported){
+                            resumedReported=true
+                            Log.i("Y700AFE","AFE_SIGNAL_RESUMED route="+route.id)
+                        }
+                        WakeInputPresence.Event.CONTINUE->Unit
+                    }
+                    if(!stableReported&&++stableFrames>=600){
+                        stableReported=true
+                        Log.i("Y700AFE","AFE_STREAM_STABLE route="+route.id+
+                            " valid_frames="+stableFrames+" signal_seen="+presence.signalSeen)
                     }
                     if(trial!=null){trial.channel[0].observe(front.output);trial.addFrames(front.output.size)}
                     for(i in front.output.indices)front.output[i]=WakeTuning.sample(front.output[i],gain)

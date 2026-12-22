@@ -119,12 +119,13 @@ class WakeTuningTest {
         assertEquals(0,second.hits)
     }
     @Test fun productionFrontEndDefaultIsScopedAndReversible(){
-        assertEquals(WakeFrontEndProfile.STEREO_NS,WakeFrontEndProfile.preference(null,"TB320FC"))
+        assertEquals(WakeFrontEndProfile.MONO_NS,WakeFrontEndProfile.preference(null,"TB320FC"))
         assertEquals(WakeFrontEndProfile.LEGACY,WakeFrontEndProfile.preference(null,"other tablet"))
         assertEquals(WakeFrontEndProfile.LEGACY,WakeFrontEndProfile.preference("legacy","TB320FC"))
         assertEquals(WakeFrontEndProfile.LEGACY,WakeFrontEndProfile.preference("unknown","TB320FC"))
         assertEquals(WakeFrontEndProfile.LEGACY,WakeFrontEndProfile.preference("verified","TB320FC"))
         assertEquals(WakeFrontEndProfile.MONO_NS,WakeFrontEndProfile.preference("mono_ns","TB320FC"))
+        assertEquals(WakeFrontEndProfile.STEREO_NS,WakeFrontEndProfile.preference("stereo_ns","TB320FC"))
         for(p in WakeFrontEndProfile.entries){
             val route=WakeMicTrialRoute.forFrontEnd(p)
             assertEquals(p.channels,route.channels)
@@ -139,13 +140,23 @@ class WakeTuningTest {
         assertEquals(WakeFrontEndProfile.LEGACY,WakeFrontEndProfile.recover(WakeFrontEndProfile.LEGACY))
     }
 
-    @Test fun zeroInputTriggersFallbackWithoutTreatingQuietNoiseAsSilence(){
-        val watchdog=WakeInputWatchdog()
-        repeat(124){assertTrue(watchdog.observe(shortArrayOf(0,0)))}
-        assertFalse(watchdog.observe(shortArrayOf(0,0)))
-        assertTrue(watchdog.observe(shortArrayOf(0,1)))
-        repeat(124){assertTrue(watchdog.observe(shortArrayOf(0,0)))}
-        assertFalse(watchdog.observe(shortArrayOf(0,0)))
+    @Test fun validatedQuietFramesCanRemainIdleAndResumeWithNoProfileChange(){
+        val presence=WakeInputPresence()
+        val noPcm=shortArrayOf(0,0)
+        assertEquals(WakeInputPresence.Event.FIRST_SIGNAL,presence.observe(shortArrayOf(0,1)))
+        repeat(124){assertEquals(WakeInputPresence.Event.CONTINUE,presence.observe(noPcm))}
+        assertEquals(WakeInputPresence.Event.QUIET,presence.observe(noPcm))
+        repeat(2000){assertEquals(WakeInputPresence.Event.CONTINUE,presence.observe(noPcm))}
+        assertTrue(presence.signalSeen)
+        assertEquals(WakeInputPresence.Event.RESUMED,presence.observe(shortArrayOf(-1,0)))
+        assertEquals(WakeInputPresence.Event.CONTINUE,presence.observe(shortArrayOf(0,1)))
+    }
+
+    @Test fun initialQuietDoesNotFabricateInputSignal(){
+        val presence=WakeInputPresence()
+        repeat(130){presence.observe(shortArrayOf(0))}
+        assertFalse(presence.signalSeen)
+        assertEquals(WakeInputPresence.Event.FIRST_SIGNAL,presence.observe(shortArrayOf(1)))
     }
 
     @Test fun candidateVerificationDoesNotRequireTwoKeywordsAndWaitsFiveFrames(){
