@@ -208,7 +208,7 @@ class DirectVoiceActivity:Activity(){
                 handler.post{if(!isFinishing&&!isDestroyed)routeStatus.text=RoutedVoiceAudio.lastRoute}
             },"voice-route-test").start()
         }
-        label("Slideshow 음성만 별도로 출력합니다. 멜론·유튜브는 Android 미디어 출력 설정을 그대로 따릅니다. 지정 경로를 확인하지 못하면 다른 스피커로 음성을 보내지 않습니다. Google 인식 서비스 자체의 시스템 소리는 별도입니다.")
+        label("Slideshow 안내음과 음성 응답은 미디어 음량을 따릅니다. 멜론·유튜브의 출력 장치는 변경하지 않습니다. 지정 경로를 확인하지 못하면 다른 스피커로 음성을 보내지 않습니다. Google 인식 서비스 자체의 시스템 소리는 별도입니다.")
         section("홈 어시스턴트 · 연결 및 권한")
         button("음성 명령 1회 실행"){launch("send_once")}
         status=label("준비",15f);auth=label("")

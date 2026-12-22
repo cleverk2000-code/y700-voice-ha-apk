@@ -11,6 +11,18 @@ internal data class VoicePcm(val rate:Int,val channels:Int,val bits:Int,val data
         val limit=(rate*milliseconds/1000L).coerceIn(0L,frames.toLong()).toInt()
         return if(limit==frames)this else copy(data=data.copyOf(limit*frameBytes))
     }
+    /** Center speech/cue audio explicitly so the output does not rely on mono expansion. */
+    fun balancedStereo():VoicePcm{
+        require(bits==16&&channels in 1..2&&data.size%frameBytes==0)
+        val input=ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN)
+        val output=ByteBuffer.allocate(frames*4).order(ByteOrder.LITTLE_ENDIAN)
+        repeat(frames){
+            val left=input.getShort().toInt()
+            val center=if(channels==1)left else (left+input.getShort().toInt())/2
+            output.putShort(center.toShort()).putShort(center.toShort())
+        }
+        return copy(channels=2,data=output.array())
+    }
 }
 internal object VoicePcmCodec{
     /** Android TTS normally returns RIFF/WAVE PCM. Reject unsupported/truncated audio safely. */
