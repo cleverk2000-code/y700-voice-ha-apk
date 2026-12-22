@@ -65,6 +65,59 @@ class WakeTuningTest {
         }
     }
 
+    @Test fun testMicProfilesRejectInvalidSelectionAndKeepBaseline() {
+        assertEquals(WakeMicTrialRoute.ORIGINAL,WakeMicTrialRoute.decode(null))
+        assertEquals(WakeMicTrialRoute.ORIGINAL,WakeMicTrialRoute.decode("unrecognized"))
+        assertEquals(1,WakeMicTrialRoute.ORIGINAL.channels)
+        assertEquals(1,WakeMicTrialRoute.COMMUNICATION.channels)
+        assertEquals(2,WakeMicTrialRoute.decode("vr_stereo").channels)
+    }
+
+    @Test fun testMicSeparatesSameStereoFramesExactlyWithoutAveraging() {
+        val all=shortArrayOf(10,-10,22,-31,32767,-32768)
+        val one=ShortArray(3)
+        val two=ShortArray(3)
+        WakeMicTrialRoute.STEREO.copyMono(all,one,0)
+        WakeMicTrialRoute.STEREO.copyMono(all,two,1)
+        assertArrayEquals(shortArrayOf(10,22,32767),one)
+        assertArrayEquals(shortArrayOf(-10,-31,-32768),two)
+        WakeMicTrialRoute.ORIGINAL.copyMono(two,two)
+        assertArrayEquals(shortArrayOf(-10,-31,-32768),two)
+        assertTrue(runCatching{WakeMicTrialRoute.STEREO.copyMono(ShortArray(5),two,1)}.isFailure)
+        assertTrue(runCatching{WakeMicTrialRoute.STEREO.copyMono(all,two,2)}.isFailure)
+    }
+
+    @Test fun micTrialSeparatesPreparationFromFullRecordWindow() {
+        val t=WakeMicTrial(WakeMicTrialRoute.STEREO,10000L)
+        assertTrue(t.inTime(21999L))
+        assertFalse(t.inTime(22000L))
+        t.start(15000L)
+        assertTrue(t.inTime(34999L))
+        assertFalse(t.inTime(35000L))
+        t.addFrames(287999)
+        assertFalse(t.enoughFrames())
+        t.addFrames(1)
+        assertTrue(t.enoughFrames())
+    }
+
+    @Test fun micTrialMetersShowZeroAndIndependentSignalWithoutStoringPcm() {
+        val t=WakeMicTrial(WakeMicTrialRoute.STEREO,0L)
+        val first=t.channel[0]
+        val second=t.channel[1]
+        first.observe(shortArrayOf(0,0,0))
+        second.observe(shortArrayOf(0,32,-96))
+        assertEquals("입력 0",first.live().label)
+        assertTrue(second.live().level>0)
+        assertEquals("입력 0",second.live().label)
+        assertTrue(second.result().level>0)
+        assertEquals(0,first.nonzeroSamples)
+        assertEquals(2,second.nonzeroSamples)
+        first.hit(1000)
+        first.hit(1100)
+        first.hit(1900)
+        assertEquals(2,first.hits)
+        assertEquals(0,second.hits)
+    }
     @Test fun generatedModelVocabularyMatchesDefaultPhrase(){
         val files=listOf(File("src/main/assets/wake-ko/pieces.tsv"),File("app/src/main/assets/wake-ko/pieces.tsv"))
         val vocab=files.first{it.isFile}

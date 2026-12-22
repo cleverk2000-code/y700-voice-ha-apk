@@ -38,6 +38,7 @@ class DirectVoiceActivity:Activity(){
     private lateinit var testMode:CheckBox
     private lateinit var voiceTestStatus:TextView
     private lateinit var voiceTestMeter:ProgressBar
+    private lateinit var voiceTestSecondMeter:ProgressBar
     private var preview:VoiceWindow?=null
     private var cameraPreview:MotionPreview?=null
     private val refresh=object:Runnable{override fun run(){
@@ -56,6 +57,9 @@ class DirectVoiceActivity:Activity(){
         motionStatus.setTextColor(stateColor(MotionService.running&&MotionService.status=="움직임 감지 중"))
         voiceTestStatus.text=WakeService.testStatus
         voiceTestMeter.progress=WakeService.testMicPercent
+        val second=WakeService.testMicSecondPercent
+        voiceTestSecondMeter.visibility=if(second==null)View.GONE else View.VISIBLE
+        voiceTestSecondMeter.progress=second?:0
         handler.postDelayed(this,800)
     }}
     override fun onCreate(b:Bundle?){
@@ -197,8 +201,22 @@ class DirectVoiceActivity:Activity(){
         voiceTestStatus=label(WakeService.testStatus,16f)
         voiceTestMeter=ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal).apply{max=100;progress=0;progressTintList=ColorStateList.valueOf(accent)}
         target.addView(voiceTestMeter,LinearLayout.LayoutParams(-1,dp(10)))
-        label("마이크 입력 레벨 · 호출어 시험 중 표시")
-        button("호출어 시험 · 20초"){launchVoiceDiagnostic(WakeTuning.LISTEN_TEST)}
+        voiceTestSecondMeter=ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal).apply{
+            max=100;progress=0;progressTintList=ColorStateList.valueOf(accent);visibility=View.GONE
+        }
+        target.addView(voiceTestSecondMeter,LinearLayout.LayoutParams(-1,dp(10)))
+        label("입력 레벨 · 스테레오 시험에서는 위가 채널 1, 아래가 채널 2")
+        val micTrialRoutes=WakeMicTrialRoute.entries
+        val micTrialInput=Spinner(this).apply{
+            adapter=ArrayAdapter(this@DirectVoiceActivity,android.R.layout.simple_spinner_dropdown_item,micTrialRoutes.map{it.label})
+            setSelection(0)
+        }
+        target.addView(micTrialInput)
+        label("남은 시간이 표시되면 같은 자리에서 현재 호출어를 1초 이상 간격으로 5번 말해 보세요. 스테레오 시험은 같은 음성을 두 앱 채널로 동시에 비교합니다. 통화용 입력은 별도 시험이며, 신호가 없으면 결과로 판단하지 마세요. 시험이 끝나면 원래 입력으로 돌아갑니다.")
+        button("호출어 시험 · 20초"){
+            val route=micTrialRoutes[micTrialInput.selectedItemPosition.coerceIn(0,micTrialRoutes.lastIndex)]
+            launchVoiceDiagnostic(WakeTuning.LISTEN_TEST,route)
+        }
         button("Google 음성인식 시험 · 결과만 표시"){launchVoiceDiagnostic(WakeTuning.SPEECH_TEST)}
         label("두 시험 모두 기기를 제어하지 않습니다. 호출어 시험은 로컬에서만 진행하며, Google 시험은 시험 문장을 Google 음성 서비스에서 인식합니다.")
         testMode=CheckBox(this).apply{text="호출어 시험 모드 (HA 명령 전송 안 함)";setTextColor(fg);buttonTintList=ColorStateList.valueOf(accent);isChecked=p.getBoolean("wake_test_only",true);setOnCheckedChangeListener{_,on->p.edit().putBoolean("wake_test_only",on).apply()};target.addView(this)}
@@ -693,7 +711,7 @@ class DirectVoiceActivity:Activity(){
         prefs(this).edit().putString("remote_url",url).apply()
         return true
     }
-    private fun launchVoiceDiagnostic(action:String){
+    private fun launchVoiceDiagnostic(action:String,capture:WakeMicTrialRoute?=null){
         if(MasterPause.paused(this)){toast("먼저 전체 일시중지를 해제하세요.");return}
         if(checkSelfPermission(Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED){
             requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO),101);toast("마이크 허용 후 시험을 눌러 주세요.");return
@@ -701,7 +719,9 @@ class DirectVoiceActivity:Activity(){
         if(action==WakeTuning.SPEECH_TEST&&GoogleSpeech.component(this)==null){toast("Google 음성인식 서비스를 찾지 못했습니다.");return}
         if(action==WakeTuning.SPEECH_TEST&&!Settings.canDrawOverlays(this)){toast("먼저 음성제어 창 표시 권한을 허용하세요.");return}
         voiceTestStatus.text="시험 준비 중…"
-        try{startForegroundService(Intent(this,WakeService::class.java).setAction(action))}
+        val intent=Intent(this,WakeService::class.java).setAction(action)
+        if(action==WakeTuning.LISTEN_TEST&&capture!=null)intent.putExtra(WakeMicTrialRoute.EXTRA,capture.id)
+        try{startForegroundService(intent)}
         catch(_:Exception){voiceTestStatus.text="음성 시험을 시작하지 못했습니다."}
     }
     private fun launch(action:String){

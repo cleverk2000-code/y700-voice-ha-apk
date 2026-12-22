@@ -22,6 +22,7 @@ import java.util.Random
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 /** Wake audio stays local. Google receives only the wake-activated utterance. */
 class WakeService:Service(){
@@ -30,6 +31,7 @@ class WakeService:Service(){
         @Volatile var running=false
         @Volatile var testStatus="시험 대기"
         @Volatile var testMicPercent=0
+        @Volatile var testMicSecondPercent:Int?=null
         private val tuningRevision=java.util.concurrent.atomic.AtomicInteger()
         fun reloadTuning(){tuningRevision.incrementAndGet()}
     }
@@ -43,8 +45,8 @@ class WakeService:Service(){
     private lateinit var screenWake:ScreenWake
     private var thread:Thread?=null
     @Volatile private var recorder:AudioRecord?=null
-    @Volatile private var wakeTestEnd=0L
-    @Volatile private var testHits=0
+    private val micTrial=AtomicReference<WakeMicTrial?>(null)
+    private val wakeActionLock=Any()
     @Volatile private var speechBusy=false
     private val speechTestRequest=AtomicBoolean(false)
     @Volatile private var request:Call?=null
@@ -100,16 +102,30 @@ class WakeService:Service(){
         val speechTest=i?.action==WakeTuning.SPEECH_TEST
         val once=i?.action in listOf("test_once","send_once")||speechTest||kwsTest
         if((!once&&(!p.getBoolean("wake_enabled",false)||p.getBoolean("side_key_mode",false)))||checkSelfPermission(Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED){stopSelf();return START_NOT_STICKY}
-        if(kwsTest||speechTest){
+        if(kwsTest||speechTest)synchronized(wakeActionLock){
             if(speechBusy){testStatus="음성 처리 중입니다. 잠시 뒤 다시 시험하세요.";return if(p.getBoolean("wake_enabled",false))START_STICKY else START_NOT_STICKY}
-            if(kwsTest){testHits=0;testMicPercent=0;wakeTestEnd=SystemClock.elapsedRealtime()+WakeTuning.TEST_MS;testStatus="호출어 시험 준비 중…"}
-            else {wakeTestEnd=0L;speechTestRequest.set(true);testStatus="Google 음성인식 준비 중…"}
+            if(kwsTest){
+                val selected=WakeMicTrialRoute.decode(i?.getStringExtra(WakeMicTrialRoute.EXTRA))
+                speechTestRequest.set(false)
+                testMicPercent=0
+                testMicSecondPercent=if(selected.channels==2)0 else null
+                testStatus=selected.label+" 시험 준비 중…"
+                micTrial.set(WakeMicTrial(selected,SystemClock.elapsedRealtime()))
+            }else{
+                micTrial.set(null)
+                testMicPercent=0;testMicSecondPercent=null
+                speechTestRequest.set(true);testStatus="Google 음성인식 준비 중…"
+            }
         }
         if(alive.get())return if(p.getBoolean("side_key_mode",false)||!p.getBoolean("wake_enabled",false))START_NOT_STICKY else START_STICKY
         try{
             status="준비 중"
             if(Build.VERSION.SDK_INT>=34)startForeground(10302,note(),ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE) else startForeground(10302,note())
-        }catch(_:Exception){status="Android 마이크 권한 제한 · 앱에서 시작";stopSelf();return START_NOT_STICKY}
+        }catch(_:Exception){
+            status="Android 마이크 권한 제한 · 앱에서 시작"
+            micTrial.get()?.let{finishMicTrial(it,status)}
+            stopSelf();return START_NOT_STICKY
+        }
         if(!alive.compareAndSet(false,true))return if(once||p.getBoolean("side_key_mode",false))START_NOT_STICKY else START_STICKY
         running=true
         if(p.getBoolean("awake",true))lock=getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK,"Y700GoogleVoice:wake").apply{setReferenceCounted(false);acquire()}
@@ -117,16 +133,70 @@ class WakeService:Service(){
         thread=Thread({loop(once,test,kwsTest,speechTest)},"local-wake-word").apply{start()}
         return if(once)START_NOT_STICKY else START_STICKY
     }
-    private fun openRecorder():AudioRecord{
-        val min=AudioRecord.getMinBufferSize(16000,AudioFormat.CHANNEL_IN_MONO,AudioFormat.ENCODING_PCM_16BIT)
+    private fun micTrialSource(route:WakeMicTrialRoute)=if(route==WakeMicTrialRoute.COMMUNICATION)
+        MediaRecorder.AudioSource.VOICE_COMMUNICATION else MediaRecorder.AudioSource.VOICE_RECOGNITION
+    private fun openRecorder(trial:WakeMicTrial?):AudioRecord{
+        val route=trial?.route?:WakeMicTrialRoute.ORIGINAL
+        val source=micTrialSource(route)
+        val mask=if(route.channels==2)AudioFormat.CHANNEL_IN_STEREO else AudioFormat.CHANNEL_IN_MONO
+        val min=AudioRecord.getMinBufferSize(16000,mask,AudioFormat.ENCODING_PCM_16BIT)
         require(min>0){"마이크 형식 오류"}
-        val r=AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION,16000,AudioFormat.CHANNEL_IN_MONO,AudioFormat.ENCODING_PCM_16BIT,maxOf(min*2,4096))
+        val r=AudioRecord(source,16000,mask,AudioFormat.ENCODING_PCM_16BIT,maxOf(min*2,4096))
         try{
             check(r.state==AudioRecord.STATE_INITIALIZED){"마이크 초기화 실패"}
+            if(trial!=null)check(r.channelCount==route.channels&&r.sampleRate==16000){"요청한 입력 형식을 열지 못했습니다."}
             r.startRecording()
             check(r.recordingState==AudioRecord.RECORDSTATE_RECORDING){"마이크 시작 실패"}
             recorder=r;return r
         }catch(e:Exception){r.release();throw e}
+    }
+    private fun readMicTrialMetadata(r:AudioRecord,t:WakeMicTrial,log:Boolean):Boolean{
+        if(Build.VERSION.SDK_INT<29){
+            check(t.route==WakeMicTrialRoute.ORIGINAL){"다른 입력 경로 시험은 Android 10 이상이 필요합니다."}
+            return true
+        }
+        val conf=r.activeRecordingConfiguration?:return false
+        val source=micTrialSource(t.route)
+        check(!conf.isClientSilenced){"Android에서 마이크 입력이 차단됐습니다."}
+        check(conf.clientAudioSource==source&&conf.audioSource==source){"다른 Android 녹음 소스가 사용 중입니다."}
+        check(conf.clientFormat.channelCount==t.route.channels&&conf.clientFormat.sampleRate==16000){"요청한 앱 입력 형식을 받지 못했습니다."}
+        if(t.route.channels==2)check(conf.format.channelCount==2){"기기가 스테레오 입력을 제공하지 않습니다."}
+        val inputType=r.routedDevice?.type?:return false
+        check(inputType==AudioDeviceInfo.TYPE_BUILTIN_MIC){"내장 마이크가 아닌 오디오 입력이 연결됐습니다."}
+        if(log)Log.i("Y700MicTrial","route="+t.route.id+" client_channels="+r.channelCount+
+            " device_channels="+conf.format.channelCount+" device_rate="+conf.format.sampleRate+
+            " source="+conf.audioSource+" device_type="+inputType)
+        return true
+    }
+    private fun updateMicTrialDisplay(t:WakeMicTrial,callName:String,now:Long){
+        if(micTrial.get()!==t)return
+        val levels=t.channel.map{it.live()}
+        testMicPercent=levels[0].level
+        testMicSecondPercent=levels.getOrNull(1)?.level
+        val results=t.channel.indices.joinToString("\n"){i->
+            val prefix=if(t.route.channels==2)"채널 ${i+1} · " else ""
+            prefix+"${t.channel[i].hits}회 감지 · "+levels[i].label
+        }
+        testStatus=t.route.label+" · ‘"+callName+"’ · "+((t.endsAt-now+999)/1000)+"초 남음\n"+results
+    }
+    private fun finishMicTrial(t:WakeMicTrial,reason:String?=null){
+        if(!micTrial.compareAndSet(t,null))return
+        val failure=reason?:when{
+            t.startedAt==null->"입력 준비 시간을 초과했습니다."
+            !t.enoughFrames()->"입력 처리량이 부족해 비교할 수 없습니다."
+            else->null
+        }
+        val results=t.channel.indices.joinToString("\n"){i->
+            val pref=if(t.route.channels==2)"채널 ${i+1} · " else ""
+            pref+"${t.channel[i].hits}회 감지 · 최고 "+t.channel[i].result().label
+        }
+        testStatus=t.route.label+(if(failure!=null)" 시험 중단 · "+failure
+            else " 시험 종료\n"+results+(if(t.channel.any{it.nonzeroSamples==0})"\n입력 신호 없는 경로는 인식률 비교 불가" else ""))
+        testMicPercent=0
+        testMicSecondPercent=if(t.route.channels==2)0 else null
+        Log.i("Y700MicTrial","finished route="+t.route.id+" hits="+t.channel.joinToString(","){it.hits.toString()}+
+            " frames="+t.frames+" nonzero_samples="+t.channel.joinToString(","){it.nonzeroSamples.toString()}+
+            " completed="+(failure==null)+" signal_observed="+t.channel.any{it.nonzeroSamples>0})
     }
     private fun releaseRecorder(){
         val r=recorder;recorder=null
@@ -365,8 +435,11 @@ class WakeService:Service(){
             }
         }finally{if(future?.isDone==false){catalog.cancel();future.cancel(true)};if(!test)melon.finishVoice();voiceWindow.finish(immediate=silentCancel);screenWake.finish()}
     }
+    private fun beginSpeechAction():Boolean=synchronized(wakeActionLock){
+        if(micTrial.get()!=null||speechBusy)false else {speechBusy=true;true}
+    }
     private fun transcriptionTest(){
-        speechBusy=true
+        if(!beginSpeechAction())return
         try{
             testStatus="알림음 뒤에 시험 문장을 말씀하세요."
             voiceWindow.begin(true)
@@ -385,6 +458,31 @@ class WakeService:Service(){
         }finally{speechBusy=false}
     }
 
+    private fun openWakeDetector(nabu:Boolean,phrase:String,sensitivity:Int,helper:Boolean,strict:Boolean=false):LocalWakeDetector{
+        if(nabu){
+            val raw=assets.open("okay_nabu.tflite").use{it.readBytes()}
+            val model=ByteBuffer.allocateDirect(raw.size).order(ByteOrder.nativeOrder()).apply{put(raw);rewind()}
+            val wake=MicroWakeWord(model,10,WakeTuning.nabuThreshold(sensitivity),5)
+            try{val noise=Random(42);repeat(400){wake.processAudio(ShortArray(160){(noise.nextGaussian()*25).toInt().toShort()})}}
+            catch(e:Throwable){wake.close();throw e}
+            return object:LocalWakeDetector{
+                override fun detect(pcm:ShortArray)=wake.processAudio(pcm)
+                override fun reset(){wake.reset()}
+                override fun close(){wake.close()}
+            }
+        }
+        val primary=SherpaWakeDetector(this,phrase,sensitivity)
+        if(!helper)return primary
+        val trained=runCatching{AriyaEmbeddedDetector.create(this,sensitivity)}
+            .onSuccess{if(!strict)Log.i("Y700Ariya","Local supplement ready; primary Sherpa unchanged")}
+            .onFailure{if(!strict)Log.w("Y700Ariya","Helper unavailable; primary Sherpa remains active ("+it.javaClass.simpleName+")")}
+            .getOrNull()
+        if(strict&&trained==null){
+            runCatching{primary.close()}
+            error("두 채널을 같은 호출어 모델로 준비하지 못했습니다.")
+        }
+        return if(trained!=null)AriyaWakeDetector(primary,trained) else primary
+    }
     private fun loop(once:Boolean,test:Boolean,kwsOnly:Boolean=false,speechOnly:Boolean=false){
         var failed=false
         var detector:LocalWakeDetector?=null
@@ -396,105 +494,140 @@ class WakeService:Service(){
                 return
             }
             if(once&&!kwsOnly){
+                if(!beginSpeechAction())return
                 val route=!test&&PhotoFrameController.enabled(this)
                 if(route)FrameService.voiceBegin()
-                speechBusy=true
                 try{handleCommand(test)}finally{speechBusy=false;if(route)FrameService.voiceFinish()}
                 if(alive.get())Thread.sleep(4100);return
             }
             var loaded=-1
             var nabu=false
             var callName=WakeTuning.DEFAULT_PHRASE
+            var sensitivity=50
             var gain=1f
-            var wasTesting=false
-            var nextMeter=0L
             while(alive.get()){
                 if(speechTestRequest.getAndSet(false)){transcriptionTest();detector?.reset()}
-                if(kwsOnly&&SystemClock.elapsedRealtime()>=wakeTestEnd)break
+                val openedTrial=micTrial.get()
+                if(openedTrial!=null&&!openedTrial.inTime(SystemClock.elapsedRealtime())){
+                    finishMicTrial(openedTrial)
+                    if(kwsOnly)break
+                    continue
+                }
+                if(kwsOnly&&openedTrial==null)break
                 val revision=tuningRevision.get()
                 if(detector==null||loaded!=revision){
+                    if(openedTrial?.startedAt!=null){
+                        finishMicTrial(openedTrial,"음성 설정이 변경됐습니다. 다시 시험해 주세요.")
+                        if(kwsOnly)break
+                        continue
+                    }
                     detector?.close();detector=null
                     val p=prefs(this)
                     nabu=p.getString(WakeTuning.MODE,WakeTuning.SHERPA)==WakeTuning.NABU
                     callName=if(nabu)"오케이 나부" else p.getString(WakeTuning.PHRASE,WakeTuning.DEFAULT_PHRASE)?:WakeTuning.DEFAULT_PHRASE
-                    val sensitivity=p.getInt(WakeTuning.SENSITIVITY,50)
+                    sensitivity=p.getInt(WakeTuning.SENSITIVITY,50)
                     gain=WakeTuning.gain(p.getInt(WakeTuning.GAIN,0))
                     report("호출어 준비 · "+callName)
-                    detector=if(nabu){
-                        val raw=assets.open("okay_nabu.tflite").use{it.readBytes()}
-                        val model=ByteBuffer.allocateDirect(raw.size).order(ByteOrder.nativeOrder()).apply{put(raw);rewind()}
-                        val wake=MicroWakeWord(model,10,WakeTuning.nabuThreshold(sensitivity),5)
-                        try{val noise=Random(42);repeat(400){wake.processAudio(ShortArray(160){(noise.nextGaussian()*25).toInt().toShort()})}}
-                        catch(e:Throwable){wake.close();throw e}
-                        object:LocalWakeDetector{
-                            override fun detect(pcm:ShortArray)=wake.processAudio(pcm)
-                            override fun reset(){wake.reset()}
-                            override fun close(){wake.close()}
-                        }
-                    }else {
-                        val primary=SherpaWakeDetector(this,callName,sensitivity)
-                        val enabled=WakeTuning.useAriyaHelper(
+                    detector=openWakeDetector(nabu,callName,sensitivity,
+                        WakeTuning.useAriyaHelper(
                             p.getString(WakeTuning.MODE,WakeTuning.SHERPA),callName,
                             p.getBoolean(WakeTuning.ARIYA_HELPER,true)
-                        )
-                        val trained=if(enabled)runCatching{AriyaEmbeddedDetector.create(this,sensitivity)}
-                            .onSuccess{Log.i("Y700Ariya","Local supplement ready; primary Sherpa unchanged")}
-                            .onFailure{Log.w("Y700Ariya","Helper unavailable; primary Sherpa remains active ("+it.javaClass.simpleName+")")}
-                            .getOrNull() else null
-                        if(trained!=null)AriyaWakeDetector(primary,trained) else primary
-                    }
+                        ))
                     loaded=revision
                 }
                 val activeDetector=requireNotNull(detector)
                 val chunk=ShortArray(if(nabu)160 else 320)
+                val stereo=openedTrial?.route==WakeMicTrialRoute.STEREO
+                val interleaved=if(stereo)ShortArray(chunk.size*2) else chunk
+                val second=if(stereo)ShortArray(chunk.size) else null
+                val hadHelper=(activeDetector as? AriyaWakeDetector)?.hasHelper==true
                 var normalHit=false
-                val r=openRecorder()
-                report(callName+(if(prefs(this).getBoolean("wake_test_only",true))" 대기 · 시험 모드" else " 대기 중"))
+                var diagnosticWarmup=0
+                var nextMeter=0L
+                var nextRouteCheck=0L
+                var otherDetector:LocalWakeDetector?=null
                 try{
-                    while(alive.get()&&loaded==tuningRevision.get()&&!speechTestRequest.get()){
-                        readFull(r,chunk)
-                        if(!alive.get())break
+                    if(stereo)otherDetector=openWakeDetector(nabu,callName,sensitivity,hadHelper,strict=true)
+                    if(openedTrial!=null)activeDetector.reset()
+                    val r=openRecorder(openedTrial)
+                    report(callName+(if(prefs(this).getBoolean("wake_test_only",true))" 대기 · 시험 모드" else " 대기 중"))
+                    while(alive.get()&&loaded==tuningRevision.get()&&!speechTestRequest.get()&&micTrial.get()===openedTrial){
+                        readFull(r,interleaved)
+                        if(!alive.get()||micTrial.get()!==openedTrial)break
                         val now=SystemClock.elapsedRealtime()
-                        val testing=now<wakeTestEnd
-                        if(testing&&!wasTesting){activeDetector.reset();nextMeter=0L}
-                        if(!testing&&wasTesting){
-                            testStatus="호출어 시험 종료 · "+testHits+"회 감지"
-                            testMicPercent=0
-                            activeDetector.reset()
-                        }
-                        wasTesting=testing
-                        if(kwsOnly&&!testing)break
-                        var peak=0
-                        for(i in chunk.indices){
-                            chunk[i]=WakeTuning.sample(chunk[i],gain)
-                            if(testing)peak=maxOf(peak,kotlin.math.abs(chunk[i].toInt()))
-                        }
-                        val hit=activeDetector.detect(chunk)
-                        if(testing){
-                            if(hit){testHits++;activeDetector.reset()}
-                            if(hit||now>=nextMeter){
-                                testStatus="‘"+callName+"’ 시험 중 · "+testHits+"회 감지 · "+((wakeTestEnd-now+999)/1000)+"초 남음"
-                                testMicPercent=(peak*100/32768).coerceIn(0,100)
-                                nextMeter=now+120
+                        if(openedTrial!=null){
+                            if(!openedTrial.inTime(now)){
+                                finishMicTrial(openedTrial)
+                                break
                             }
-                        }else if(hit&&wakeTestEnd<=now){normalHit=true;break}
+                            if(openedTrial.startedAt==null){
+                                diagnosticWarmup+=chunk.size
+                                if(diagnosticWarmup<3200)continue
+                                if(!readMicTrialMetadata(r,openedTrial,true))continue
+                                openedTrial.start(now)
+                                nextRouteCheck=now+1000
+                            }else if(now>=nextRouteCheck){
+                                check(readMicTrialMetadata(r,openedTrial,false)){"마이크 입력 정보가 사라졌습니다."}
+                                nextRouteCheck=now+1000
+                            }
+                            if(second!=null){
+                                openedTrial.route.copyMono(interleaved,chunk,0)
+                                openedTrial.route.copyMono(interleaved,second,1)
+                                openedTrial.channel[1].observe(second)
+                            }
+                            openedTrial.channel[0].observe(chunk)
+                            openedTrial.addFrames(chunk.size)
+                        }
+                        for(i in chunk.indices)chunk[i]=WakeTuning.sample(chunk[i],gain)
+                        val hit=activeDetector.detect(chunk)
+                        if(micTrial.get()!==openedTrial)break
+                        if(openedTrial!=null){
+                            if(hit){openedTrial.channel[0].hit(now);activeDetector.reset()}
+                            if(second!=null){
+                                val detector2=requireNotNull(otherDetector)
+                                for(i in second.indices)second[i]=WakeTuning.sample(second[i],gain)
+                                if(detector2.detect(second)){openedTrial.channel[1].hit(now);detector2.reset()}
+                                check(((activeDetector as? AriyaWakeDetector)?.hasHelper==true)==hadHelper&&
+                                    ((detector2 as? AriyaWakeDetector)?.hasHelper==true)==hadHelper){"채널 간 호출어 모델 상태가 달라졌습니다."}
+                            }
+                            if(now>=nextMeter){updateMicTrialDisplay(openedTrial,callName,now);nextMeter=now+600}
+                        }else if(hit){normalHit=true;break}
                     }
-                }finally{releaseRecorder()}
-                if(!alive.get()||kwsOnly)break
-                if(!normalHit){activeDetector.reset();continue}
+                }catch(e:Exception){
+                    if(openedTrial==null)throw e
+                    if(alive.get())finishMicTrial(openedTrial,e.message?:"마이크 시험을 마치지 못했습니다.")
+                }catch(e:LinkageError){
+                    if(openedTrial==null)throw e
+                    if(alive.get())finishMicTrial(openedTrial,"시험용 호출어 모델을 열 수 없습니다.")
+                }finally{
+                    if(openedTrial!=null){interleaved.fill(0);chunk.fill(0);second?.fill(0)}
+                    releaseRecorder()
+                    runCatching{otherDetector?.close()}
+                }
+                if(!alive.get())break
+                if(kwsOnly&&micTrial.get()==null)break
+                if(openedTrial!=null&&((activeDetector as? AriyaWakeDetector)?.hasHelper==true)!=hadHelper){
+                    runCatching{activeDetector.close()}
+                    detector=null
+                    loaded=-1
+                    continue
+                }
+                if(!normalHit||kwsOnly||micTrial.get()!=null){activeDetector.reset();continue}
                 activeDetector.reset()
-                // Release our recorder before the Google service opens its microphone.
+                // Close the wake capture before opening the Google recognition mic.
+                // Atomically exclude a no-action test from command dispatch.
+                if(speechTestRequest.get()||!beginSpeechAction())continue
                 FrameService.voiceBegin()
-                speechBusy=true
                 try{handleCommand(prefs(this).getBoolean("wake_test_only",true))}finally{speechBusy=false;FrameService.voiceFinish()}
                 if(!alive.get())break
                 Thread.sleep(250)
                 activeDetector.reset()
             }
-            if(kwsOnly){testStatus="호출어 시험 종료 · "+testHits+"회 감지";testMicPercent=0}
-        }catch(e:Exception){if(alive.get()){failed=true;report("호출어 오류: "+(e.message?:"실행 실패"));if(kwsOnly||wakeTestEnd>0L)testStatus=status}}
-        catch(e:LinkageError){failed=true;report("호출어 라이브러리 오류");if(kwsOnly||wakeTestEnd>0L)testStatus=status}
+            if(kwsOnly)testMicPercent=0
+        }catch(e:Exception){if(alive.get()){failed=true;report("호출어 오류: "+(e.message?:"실행 실패"));if(kwsOnly||micTrial.get()!=null)testStatus=status}}
+        catch(e:LinkageError){failed=true;report("호출어 라이브러리 오류");if(kwsOnly||micTrial.get()!=null)testStatus=status}
         finally{
+            micTrial.get()?.let{finishMicTrial(it,if(failed)"호출어 모델 준비 실패" else "마이크 시험이 종료됐습니다.")}
             runCatching{detector?.close()}
             alive.set(false);running=false
             releaseRecorder()
