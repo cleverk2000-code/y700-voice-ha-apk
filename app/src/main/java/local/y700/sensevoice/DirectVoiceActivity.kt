@@ -198,7 +198,7 @@ class DirectVoiceActivity:Activity(){
         tune(WakeTuning.GAIN,"호출어 마이크 게인",-6,12,0," dB")
         label("민감도가 높으면 더 쉽게 반응하지만 오감지가 늘 수 있습니다. 게인은 호출어 감지에만 적용됩니다. Google 명령 인식의 마이크 입력은 Google이 관리합니다.")
         label("호출어 전처리 · Sherpa 전용")
-        val afeProfiles=WakeFrontEndProfile.production
+        val afeProfiles=WakeFrontEndProfile.options(Build.MODEL)
         target.addView(Spinner(this).apply{
             adapter=ArrayAdapter(this@DirectVoiceActivity,android.R.layout.simple_spinner_dropdown_item,afeProfiles.map{it.label})
             setSelection(afeProfiles.indexOf(WakeFrontEndProfile.preference(p.getString(WakeFrontEndProfile.KEY,null),Build.MODEL)))
@@ -213,7 +213,7 @@ class DirectVoiceActivity:Activity(){
                 override fun onNothingSelected(parent:android.widget.AdapterView<*>?){}
             }
         })
-        label("Y700 기본값은 기존 모노 마이크 입력에 잡음 억제를 적용합니다. 스테레오는 지원되는 입력에서 선택할 수 있습니다. 원래 방식은 ‘기존 입력’에서 선택하세요.")
+        label("Y700에서 ‘정면 빔포밍 켜기’를 선택하면 화면 정면을 기준으로 두 채널을 합칩니다. ‘모노 잡음 억제’를 선택하면 빔포밍이 꺼집니다. 스테레오 입력을 확인하지 못하면 모노로 자동 복귀합니다.")
         section("음성 시험 · 기기 제어 없음")
         voiceTestStatus=label(WakeService.testStatus,16f)
         voiceTestMeter=ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal).apply{max=100;progress=0;progressTintList=ColorStateList.valueOf(accent)}
@@ -223,13 +223,13 @@ class DirectVoiceActivity:Activity(){
         }
         target.addView(voiceTestSecondMeter,LinearLayout.LayoutParams(-1,dp(10)))
         label("입력 레벨 · 스테레오 시험에서는 위가 채널 1, 아래가 채널 2")
-        val micTrialRoutes=WakeMicTrialRoute.entries
+        val micTrialRoutes=WakeMicTrialRoute.entries.filter{it!=WakeMicTrialRoute.BEAMFORM||WakeFrontEndProfile.BEAMFORM in afeProfiles}
         val micTrialInput=Spinner(this).apply{
             adapter=ArrayAdapter(this@DirectVoiceActivity,android.R.layout.simple_spinner_dropdown_item,micTrialRoutes.map{it.label})
             setSelection(0)
         }
         target.addView(micTrialInput)
-        label("남은 시간이 표시되면 같은 자리에서 현재 호출어를 1초 이상 간격으로 5번 말해 보세요. 스테레오 시험은 같은 음성을 두 앱 채널로 동시에 비교합니다. 통화용 입력은 별도 시험이며, 신호가 없으면 결과로 판단하지 마세요. 시험이 끝나면 원래 입력으로 돌아갑니다.")
+        label("같은 자리에서 호출어를 1초 이상 간격으로 5번씩 말하며 ‘모노 잡음 억제’와 ‘정면 빔포밍’을 비교하세요. 시험 후에는 선택해 둔 전처리로 돌아갑니다.")
         button("호출어 시험 · 20초"){
             val route=micTrialRoutes[micTrialInput.selectedItemPosition.coerceIn(0,micTrialRoutes.lastIndex)]
             launchVoiceDiagnostic(WakeTuning.LISTEN_TEST,route)

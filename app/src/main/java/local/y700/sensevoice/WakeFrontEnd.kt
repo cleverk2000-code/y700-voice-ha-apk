@@ -4,15 +4,18 @@ package local.y700.sensevoice
 internal enum class WakeFrontEndProfile(val id:String,val label:String,val channels:Int,val suppression:Int){
     LEGACY("legacy","기존 입력",1,0),
     VERIFIED("verified","채널 검증 · 소음 억제 끔",2,0),
-    MONO_NS("mono_ns","모노 잡음 억제",1,-15),
-    STEREO_NS("stereo_ns","스테레오 채널 검증 + 잡음 억제 · 선택",2,-15);
+    MONO_NS("mono_ns","모노 잡음 억제 · 빔포밍 끔",1,-15),
+    STEREO_NS("stereo_ns","스테레오 채널 검증 + 잡음 억제 · 선택",2,-15),
+    BEAMFORM("beamform","정면 빔포밍 켜기 · 48kHz 내장 마이크",2,-15);
+    val captureRate get()=if(this==BEAMFORM)WakeBeamformer.CAPTURE_RATE else 16_000
     companion object{
         const val KEY="wake_frontend_profile"
-        fun recover(profile:WakeFrontEndProfile)=if(profile==STEREO_NS)MONO_NS else LEGACY
-        val production=listOf(MONO_NS,LEGACY,STEREO_NS)
+        fun recover(profile:WakeFrontEndProfile)=if(profile==STEREO_NS||profile==BEAMFORM)MONO_NS else LEGACY
+        val production=listOf(MONO_NS,LEGACY,STEREO_NS,BEAMFORM)
+        fun options(model:String)=if(model.equals("TB320FC",ignoreCase=true))production else production.filterNot{it==BEAMFORM}
         fun preference(id:String?,model:String)=
             if(id==null&&model.equals("TB320FC",ignoreCase=true))MONO_NS
-            else production.firstOrNull{it.id==id}?:LEGACY
+            else options(model).firstOrNull{it.id==id}?:LEGACY
     }
 }
 
@@ -28,6 +31,8 @@ internal enum class WakeRouteIssue(val label:String){
     SILENCED("Android에서 마이크 입력이 차단됐습니다."),
     SOURCE("다른 Android 녹음 소스가 사용 중입니다."),
     DEVICE_CHANNELS("기기가 요청한 수의 입력 채널을 제공하지 않습니다."),
+    DEVICE_FORMAT("48kHz 스테레오 장치 입력을 확인하지 못했습니다."),
+    STEREO_DEGENERATE("내장 스테레오 신호가 중복되거나 한 채널이 비었습니다."),
     DEVICE_PENDING("입력 장치 정보를 아직 받지 못했습니다."),
     OTHER_DEVICE("내장 마이크가 아닌 장치가 선택됐습니다."),
     READ_FAILURE("마이크 입력을 읽지 못했습니다."),
@@ -90,20 +95,25 @@ internal class WakeChannelVerifier(private val channels:Int){
 
 internal class WakeFrontEnd(val profile:WakeFrontEndProfile):AutoCloseable{
     private var handle:Long
-    val input=ShortArray(320*profile.channels)
+    val input=ShortArray((profile.captureRate/50)*profile.channels)
     val output=ShortArray(320)
+    private val beam=if(profile==WakeFrontEndProfile.BEAMFORM)WakeBeamformer() else null
+    private val beamOutput=if(beam!=null)ShortArray(320) else null
     private val info=IntArray(4)
-    private val verify=WakeChannelVerifier(profile.channels)
+    private val verify=WakeChannelVerifier(if(beam!=null)1 else profile.channels)
+    val spatialDegraded get()=beam?.degraded==true
     val channel get()=info[0]
     val speechProb get()=info[1]
     val snrTenths get()=info[2]
     init{
         require(profile!=WakeFrontEndProfile.LEGACY)
-        handle=WakeFrontEndNative.create(profile.channels,profile.suppression)
+        handle=WakeFrontEndNative.create(if(beam!=null)1 else profile.channels,profile.suppression)
         check(handle!=0L){"입력 처리기를 초기화하지 못했습니다."}
     }
     fun advance(){
-        check(handle!=0L&&WakeFrontEndNative.process(handle,input,output,info)){"입력 처리 중단"}
+        val beamPcm=beamOutput
+        if(beamPcm!=null)requireNotNull(beam).process(input,beamPcm)
+        check(handle!=0L&&WakeFrontEndNative.process(handle,beamPcm?:input,output,info)){"입력 처리 중단"}
     }
     fun decide(keyword:Boolean)=verify.feed(channel,info[3]!=0,keyword)
     override fun close(){
@@ -111,6 +121,6 @@ internal class WakeFrontEnd(val profile:WakeFrontEndProfile):AutoCloseable{
         if(h==0L)return
         handle=0
         try{WakeFrontEndNative.destroy(h)}
-        finally{input.fill(0);output.fill(0);info.fill(0);verify.reset()}
+        finally{input.fill(0);output.fill(0);beamOutput?.fill(0);beam?.close();info.fill(0);verify.reset()}
     }
 }

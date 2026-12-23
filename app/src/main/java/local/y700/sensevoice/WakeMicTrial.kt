@@ -12,7 +12,9 @@ internal enum class WakeMicTrialRoute(val id:String,val label:String,val channel
     VERIFIED("verify","채널 검증 · 소음 억제 끔",2,WakeFrontEndProfile.VERIFIED),
     MONO_NS("ns_mono","모노 잡음 억제 · 시험",1,WakeFrontEndProfile.MONO_NS),
     STEREO_NS("ns_stereo","채널 검증 + 잡음 억제 · 시험",2,WakeFrontEndProfile.STEREO_NS),
-    COMMUNICATION("vc_mono","통화용 모노 · 실험",1);
+    COMMUNICATION("vc_mono","통화용 모노 · 실험",1),
+    BEAMFORM("beamform_raw","정면 빔포밍 · 시험",2,WakeFrontEndProfile.BEAMFORM);
+    val sampleRate get()=frontEnd.captureRate
     val reportChannels get()=if(frontEnd==WakeFrontEndProfile.LEGACY)channels else 1
 
     fun copyMono(input:ShortArray,output:ShortArray,channel:Int=0){

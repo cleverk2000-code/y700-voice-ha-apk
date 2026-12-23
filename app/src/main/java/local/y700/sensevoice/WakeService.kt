@@ -133,8 +133,11 @@ class WakeService:Service(){
         thread=Thread({loop(once,test,kwsTest,speechTest)},"local-wake-word").apply{start()}
         return if(once)START_NOT_STICKY else START_STICKY
     }
-    private fun micTrialSource(route:WakeMicTrialRoute)=if(route==WakeMicTrialRoute.COMMUNICATION)
-        MediaRecorder.AudioSource.VOICE_COMMUNICATION else MediaRecorder.AudioSource.VOICE_RECOGNITION
+    private fun micTrialSource(route:WakeMicTrialRoute)=when(route){
+        WakeMicTrialRoute.COMMUNICATION->MediaRecorder.AudioSource.VOICE_COMMUNICATION
+        WakeMicTrialRoute.BEAMFORM->MediaRecorder.AudioSource.UNPROCESSED
+        else->MediaRecorder.AudioSource.VOICE_RECOGNITION
+    }
     private fun openRecorder(trial:WakeMicTrial?):AudioRecord{
         val route=trial?.route?:WakeMicTrialRoute.ORIGINAL
         val source=micTrialSource(route)
@@ -498,11 +501,12 @@ class WakeService:Service(){
         }
         val source=micTrialSource(route)
         val mask=if(route.channels==2)AudioFormat.CHANNEL_IN_STEREO else AudioFormat.CHANNEL_IN_MONO
-        val min=AudioRecord.getMinBufferSize(16000,mask,AudioFormat.ENCODING_PCM_16BIT)
+        val rate=route.sampleRate
+        val min=AudioRecord.getMinBufferSize(rate,mask,AudioFormat.ENCODING_PCM_16BIT)
         if(min<=0)throw WakeRouteFailure(WakeRouteIssue.BUFFER_FORMAT)
         val r=try{
             val builder=AudioRecord.Builder().setAudioSource(source)
-                .setAudioFormat(AudioFormat.Builder().setSampleRate(16000)
+                .setAudioFormat(AudioFormat.Builder().setSampleRate(rate)
                     .setEncoding(AudioFormat.ENCODING_PCM_16BIT).setChannelMask(mask).build())
                 .setBufferSizeInBytes(maxOf(min*2,4096))
             if(Build.VERSION.SDK_INT>=31)builder.setContext(this)
@@ -510,7 +514,7 @@ class WakeService:Service(){
         }catch(_:Exception){throw WakeRouteFailure(WakeRouteIssue.BUILD_RECORD)}
         try{
             if(r.state!=AudioRecord.STATE_INITIALIZED)throw WakeRouteFailure(WakeRouteIssue.BUILD_RECORD)
-            if(r.channelCount!=route.channels||r.sampleRate!=16000||r.audioFormat!=AudioFormat.ENCODING_PCM_16BIT)
+            if(r.channelCount!=route.channels||r.sampleRate!=rate||r.audioFormat!=AudioFormat.ENCODING_PCM_16BIT)
                 throw WakeRouteFailure(WakeRouteIssue.CLIENT_FORMAT)
             try{r.startRecording()}catch(_:Exception){throw WakeRouteFailure(WakeRouteIssue.START_RECORD)}
             if(r.recordingState!=AudioRecord.RECORDSTATE_RECORDING)throw WakeRouteFailure(WakeRouteIssue.START_RECORD)
@@ -529,9 +533,11 @@ class WakeService:Service(){
                 conf.clientAudioSessionId!=r.audioSessionId->WakeRouteIssue.SESSION
                 conf.isClientSilenced->WakeRouteIssue.SILENCED
                 conf.clientAudioSource!=source||conf.audioSource!=source->WakeRouteIssue.SOURCE
-                conf.clientFormat.channelCount!=route.channels||conf.clientFormat.sampleRate!=16000||
+                conf.clientFormat.channelCount!=route.channels||conf.clientFormat.sampleRate!=route.sampleRate||
                     conf.clientFormat.encoding!=AudioFormat.ENCODING_PCM_16BIT->WakeRouteIssue.CLIENT_FORMAT
                 conf.format.channelCount!=route.channels->WakeRouteIssue.DEVICE_CHANNELS
+                route==WakeMicTrialRoute.BEAMFORM&&(conf.format.sampleRate!=route.sampleRate||
+                    conf.format.encoding!=AudioFormat.ENCODING_PCM_16BIT)->WakeRouteIssue.DEVICE_FORMAT
                 input.type!=AudioDeviceInfo.TYPE_BUILTIN_MIC->WakeRouteIssue.OTHER_DEVICE
                 else->null
             }
@@ -554,7 +560,7 @@ class WakeService:Service(){
                         keep=true
                         input.fill(0)
                         Log.i("Y700AFE","AFE_ROUTE_READY route="+route.id+" attempt="+attempt+
-                            " source="+micTrialSource(route)+" channels="+route.channels+" rate=16000")
+                            " source="+micTrialSource(route)+" channels="+route.channels+" rate="+route.sampleRate)
                         return r
                     }
                     last=problem
@@ -619,9 +625,10 @@ class WakeService:Service(){
                     }
                     val event=presence.observe(front.input)
                     try{front.advance()}catch(_:Exception){throw WakeRouteFailure(WakeRouteIssue.NATIVE_PROCESS)}
+                    if(front.spatialDegraded)throw WakeRouteFailure(WakeRouteIssue.STEREO_DEGENERATE)
                     when(event){
                         WakeInputPresence.Event.FIRST_SIGNAL->Log.i("Y700AFE","AFE_ACTIVE route="+route.id+
-                            " source="+micTrialSource(route)+" channels="+route.channels+" pcm_hz=16000")
+                            " source="+micTrialSource(route)+" channels="+route.channels+" pcm_hz=16000 input_hz="+route.sampleRate)
                         WakeInputPresence.Event.QUIET->if(!quietReported){
                             quietReported=true
                             Log.i("Y700AFE","AFE_QUIET_VALID route="+route.id)
@@ -635,7 +642,7 @@ class WakeService:Service(){
                     if(!stableReported&&++stableFrames>=600){
                         stableReported=true
                         Log.i("Y700AFE","AFE_STREAM_STABLE route="+route.id+
-                            " valid_frames="+stableFrames+" signal_seen="+presence.signalSeen)
+                            " valid_frames="+stableFrames+" signal_seen="+presence.signalSeen+" input_hz="+route.sampleRate)
                     }
                     if(trial!=null){trial.channel[0].observe(front.output);trial.addFrames(front.output.size)}
                     for(i in front.output.indices)front.output[i]=WakeTuning.sample(front.output[i],gain)

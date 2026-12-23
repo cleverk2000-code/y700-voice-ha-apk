@@ -1,0 +1,85 @@
+package local.y700.sensevoice
+
+import kotlin.math.PI
+import kotlin.math.roundToInt
+import kotlin.math.sin
+import kotlin.math.sqrt
+import org.junit.Assert.*
+import org.junit.Test
+
+class WakeBeamformerTest {
+    private fun voice(i:Int):Int=(listOf(520.0,1310.0,2970.0,5100.0)
+        .sumOf{1000.0*sin(2*PI*it*i/WakeBeamformer.CAPTURE_RATE)}).roundToInt()
+
+    private fun apply(shift:Int,frames:Int=24,signal:(Int)->Int=::voice):Triple<Double,Int,Double>{
+        val beam=WakeBeamformer()
+        val input=ShortArray(WakeBeamformer.CAPTURE_FRAMES*2)
+        val output=ShortArray(WakeBeamformer.OUTPUT_FRAMES)
+        repeat(frames){frame->
+            for(i in 0 until WakeBeamformer.CAPTURE_FRAMES){
+                val t=frame*WakeBeamformer.CAPTURE_FRAMES+i
+                input[2*i]=signal(t).toShort()
+                input[2*i+1]=signal(t+shift).toShort()
+            }
+            beam.process(input,output)
+        }
+        val result=Triple(sqrt(output.sumOf{it.toDouble()*it}/output.size),beam.lag,beam.attenuation)
+        beam.close()
+        return result
+    }
+
+    @Test fun broadsideIsPreservedAndSideVoiceIsReduced(){
+        val front=apply(0)
+        val slightlyOff=apply(2)
+        val sideR=apply(7)
+        val sideL=apply(-7)
+        assertEquals(1.0,front.third,1e-6)
+        assertEquals(1.0,slightlyOff.third,1e-6)
+        assertTrue("broadside maintains speech level",front.first>1200)
+        assertTrue("near-front stays audible",slightlyOff.first>front.first*0.88)
+        assertEquals(7,kotlin.math.abs(sideR.second))
+        assertEquals(7,kotlin.math.abs(sideL.second))
+        assertTrue("positive side rejection",sideR.first<front.first*0.65)
+        assertTrue("negative side rejection",sideL.first<front.first*0.65)
+        assertTrue("side attenuation never gates to zero",sideR.third>=0.58)
+    }
+
+    @Test fun decimationSuppressesOutOfBandEnergy(){
+        fun tone(f:Double):(Int)->Int={i->(8000*sin(2*PI*f*i/48_000)).roundToInt()}
+        val pass=apply(0,signal=tone(1000.0)).first
+        val rejected=apply(0,signal=tone(10500.0)).first
+        assertTrue("1 kHz retained",pass>5500)
+        assertTrue("10.5 kHz not aliased into speech band",rejected<pass*0.012)
+    }
+
+    @Test fun silentInputIsValidButSustainedDuplicateOrMissingInputFallsBack(){
+        val beam=WakeBeamformer()
+        val input=ShortArray(1920)
+        val output=ShortArray(320)
+        repeat(150){beam.process(input,output)}
+        assertFalse(beam.degraded)
+        assertTrue(output.all{it.toInt()==0})
+        for(i in 0 until 960)input[2*i]=300
+        repeat(124){beam.process(input,output)}
+        assertFalse(beam.degraded)
+        beam.process(input,output)
+        assertTrue(beam.degraded)
+        beam.close()
+        assertFalse(beam.degraded)
+        input.fill(200)
+        repeat(125){beam.process(input,output)}
+        assertTrue(beam.degraded)
+        beam.close()
+    }
+
+    @Test fun profileIsExplicitWithVerifiedMonoAsRecovery(){
+        assertEquals(WakeFrontEndProfile.BEAMFORM,WakeFrontEndProfile.preference("beamform","TB320FC"))
+        assertEquals(WakeFrontEndProfile.LEGACY,WakeFrontEndProfile.preference("beamform","unverified"))
+        assertEquals(WakeFrontEndProfile.MONO_NS,WakeFrontEndProfile.preference(null,"TB320FC"))
+        assertEquals(WakeFrontEndProfile.MONO_NS,WakeFrontEndProfile.recover(WakeFrontEndProfile.BEAMFORM))
+        val route=WakeMicTrialRoute.forFrontEnd(WakeFrontEndProfile.BEAMFORM)
+        assertEquals(2,route.channels)
+        assertEquals(48_000,route.sampleRate)
+        assertEquals(1,route.reportChannels)
+    }
+}
