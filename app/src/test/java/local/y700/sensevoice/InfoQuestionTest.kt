@@ -4,6 +4,18 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class InfoQuestionTest {
+    @Test fun speakOnceAcrossTokenBoundaries(){
+        val parts=mutableListOf<String>()
+        val s=SpokenStream{part,_->parts.add(part)}
+        s.add("기온은 12.")
+        s.add("5도입니다.")
+        assertTrue(parts.isEmpty())
+        s.add(" 비가")
+        assertEquals(listOf("기온은 12.5도입니다."),parts)
+        s.add(" 옵니다.")
+        assertEquals("기온은 12.5도입니다. 비가 옵니다.",s.finish())
+        assertEquals(listOf("기온은 12.5도입니다.","비가 옵니다."),parts)
+    }
     private fun info(text:String)=InfoQuestionRouter.parse(text){MusicRouter.areaPrefix(it,listOf("독서실"))}
 
     @Test fun everydayQuestionsKeepTheirSource() {

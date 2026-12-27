@@ -12,6 +12,16 @@ internal object MusicRouter{
             areaNames.map{NameMatcher.norm(it)}.any{it.isNotBlank()&&n.startsWith(it)} ||
             (first.length in 2..12 && first.endsWith("방"))
     }
+    // Incomplete speech is eligible only with an explicit streaming-service prefix.
+    fun previewQuery(text:String,areas:List<String>):String?{
+        val s=text.trim()
+        if(!Regex("""^멜론(?:에서|으로)?\s+""").containsMatchIn(s))return null
+        val command=parse(s,areas)?:parse("$s 틀어줘",areas)?:return null
+        val q=command.query
+        if(command.action!=MusicAction.SEARCH||q.length !in 3..100||areaPrefix(q,areas)||
+            ThemeSearchLogic.isTheme(q)||Regex("유튜브|뉴스|날씨|틀$|재생해$").containsMatchIn(q))return null
+        return q
+    }
     fun parse(input:String,areaNames:List<String> = emptyList()):MusicCommand?{
         val raw=input.trim().trimEnd('.','!','?','。').trim()
         val n=raw.replace(Regex("\\s+"),"").removeSuffix("주세요").removeSuffix("줘요").removeSuffix("줘").removeSuffix("요")

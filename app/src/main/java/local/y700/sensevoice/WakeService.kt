@@ -208,10 +208,38 @@ class WakeService:Service(){
         try{r?.stop()}catch(_:Exception){}
         try{r?.release()}catch(_:Exception){}
     }
-    private fun listen(retries:Int):String{
+    private val lookahead=java.util.concurrent.Executors.newSingleThreadScheduledExecutor()
+    private fun initialListen(retries:Int,test:Boolean):String{
+        if(test)return listen(retries)
+        melon.clearPreview()
+        val areas=cachedAreas.flatMap{listOf(it.name)+it.aliases}
+        val musicEnabled=MelonController.enabled(this)
+        val infoEnabled=prefs(this).getBoolean("voice_groq_enabled",true)&&GroqKeyVault.configured(this)
+        val open=AtomicBoolean(true)
+        val used=AtomicBoolean(false)
+        var pending:java.util.concurrent.Future<*>?=null
+        try{
+            return listen(retries){raw->
+                if(!open.get()||used.get()||!alive.get())return@listen
+                pending?.cancel(false)
+                pending=lookahead.schedule(Runnable{
+                    if(!open.get()||!alive.get())return@Runnable
+                    val query=if(musicEnabled)MusicRouter.previewQuery(raw,areas)else null
+                    if(query!=null){
+                        synchronized(open){if(open.get()&&used.compareAndSet(false,true))melon.preview(query)}
+                    }else if(infoEnabled){
+                        val q=InfoQuestionRouter.parse(raw){MusicRouter.areaPrefix(it,areas)}
+                        if(q!=null&&q.kind!=InfoKind.GENERAL&&open.get()&&used.compareAndSet(false,true))
+                            runCatching{information.prefetch(q,raw)}
+                    }
+                },180,TimeUnit.MILLISECONDS)
+            }
+        }finally{synchronized(open){open.set(false)};pending?.cancel(false)}
+    }
+    private fun listen(retries:Int,partial:((String)->Unit)?=null):String{
         check(alive.get()){"취소됨"}
         screenWake.begin()
-        val text=try{google.recognize(VoiceRetry.silenceTimeout(retries)){alive.get()}.trim()}catch(e:NoSpeechVoice){
+        val text=try{google.recognize(VoiceRetry.silenceTimeout(retries),partial){alive.get()}.trim()}catch(e:NoSpeechVoice){
             if(VoiceRetry.cancelOnSilence(retries))throw SilentCancelVoice()
             throw e
         }
@@ -253,7 +281,7 @@ class WakeService:Service(){
             while(alive.get()){
                 try{
                     val t=SystemClock.elapsedRealtime()
-                    val text=listen(retries)
+                    val text=initialListen(retries,test)
                     voiceWindow.recognized(text,SystemClock.elapsedRealtime()-t,test)
                     val video=YouTubeRouter.parse(text)
                     if(video!=null){
@@ -307,8 +335,7 @@ class WakeService:Service(){
                         }
                         FrameService.voiceDestination("keep")
                         voiceWindow.stage("정보 확인 중…")
-                        val reply=information.answer(info,text){alive.get()}
-                        if(alive.get())speak(reply.text,infoError=!reply.ok)
+                        streamReply(info,text)
                         return
                     }
                     FrameService.voiceDestination("ha")
@@ -438,7 +465,7 @@ class WakeService:Service(){
                 val reason=if(e is UncertainCommand)e.message!! else e.message?.take(120)?:"음성 처리 실패"
                 voiceWindow.answer(reason,true);speak(reason)
             }
-        }finally{if(future?.isDone==false){catalog.cancel();future.cancel(true)};if(!test)melon.finishVoice();voiceWindow.finish(immediate=silentCancel);screenWake.finish()}
+        }finally{melon.clearPreview();if(future?.isDone==false){catalog.cancel();future.cancel(true)};if(!test)melon.finishVoice();voiceWindow.finish(immediate=silentCancel);screenWake.finish()}
     }
     private fun beginSpeechAction():Boolean=synchronized(wakeActionLock){
         if(micTrial.get()!=null||speechBusy)false else {speechBusy=true;true}
@@ -894,6 +921,58 @@ class WakeService:Service(){
             throw UncertainCommand()
         }finally{request=null}
     }
+    private fun streamReply(info:InfoQuestion,text:String){
+        val start=SystemClock.elapsedRealtime()
+        val synth=java.util.concurrent.Executors.newSingleThreadExecutor()
+        val player=java.util.concurrent.Executors.newSingleThreadExecutor()
+        var remaining=InfoAnswerLimit.TTS_MS
+        var sent=false
+        val first=AtomicBoolean(true)
+        val failed=AtomicBoolean(false)
+        try{
+            val reply=information.answer(info,text,{part,display->
+                if(alive.get()){
+                    sent=true
+                    voiceWindow.answer(display,false,information=true)
+                    if(ttsReady)synth.execute {
+                        try{
+                            if(remaining>0&&alive.get()&&!failed.get()){
+                                val pcm=synthesizePart(part).limitedToMillis(remaining)
+                                remaining-=(pcm.frames*1000L+pcm.rate-1)/pcm.rate
+                                player.execute {
+                                    if(alive.get()&&!failed.get()){
+                                        if(first.getAndSet(false))android.util.Log.i("Y700Info","first_pcm_ms="+(SystemClock.elapsedRealtime()-start))
+                                        if(!runCatching{cues.speak(pcm){alive.get()}}.getOrDefault(false))failed.set(true)
+                                    }
+                                }
+                            }
+                        }catch(_:Exception){failed.set(true)}
+                    }
+                }
+            }){alive.get()}
+            if(!alive.get())return
+            if(!sent){speak(reply.text,infoError=!reply.ok);return}
+            voiceWindow.answer(reply.text,!reply.ok,information=true)
+            synth.shutdown()
+            if(!synth.awaitTermination(34,TimeUnit.SECONDS))failed.set(true)
+            player.shutdown()
+            if(!player.awaitTermination(35,TimeUnit.SECONDS))failed.set(true)
+            if(failed.get())report("음성 합성 또는 재생 실패")
+        }finally{
+            synth.shutdownNow();player.shutdownNow()
+        }
+    }
+    private fun synthesizePart(part:String):VoicePcm{
+        val temp=java.io.File.createTempFile("voice-part-",".wav",cacheDir)
+        try{
+            val task=Synthesis(java.util.UUID.randomUUID().toString())
+            synthesis=task
+            check(tts?.synthesizeToFile(part,Bundle(),temp,task.id)==TextToSpeech.SUCCESS)
+            check(task.done.await(15,TimeUnit.SECONDS)&&task.ok&&alive.get())
+            check(temp.length() in 44L..16000000L)
+            return VoicePcmCodec.wave(temp.readBytes())
+        }finally{synthesis=null;tts?.stop();temp.delete()}
+    }
     private fun speak(text:String,infoError:Boolean?=null){
         var display=text
         if(infoError!=null)voiceWindow.answer(display,infoError,information=true)
@@ -939,7 +1018,7 @@ class WakeService:Service(){
         try{recorder?.stop()}catch(_:Exception){}
         thread?.interrupt();tts?.stop();tts?.shutdown();tts=null
         lock?.let{if(it.isHeld)it.release()};lock=null
-        catalogWorker.shutdownNow();client.dispatcher.executorService.shutdown();client.connectionPool.evictAll()
+        lookahead.shutdownNow();catalogWorker.shutdownNow();client.dispatcher.executorService.shutdown();client.connectionPool.evictAll()
         super.onDestroy()
     }
 }

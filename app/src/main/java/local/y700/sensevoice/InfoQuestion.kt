@@ -46,3 +46,29 @@ internal object InfoAnswerLimit {
         return short(text,cap)
     }
 }
+
+/** Hold an unfinished last sentence and decimal points until the next token. */
+internal class SpokenStream(private val emit:(String,String)->Unit){
+    private val raw=StringBuilder()
+    var spoken=""
+        private set
+    fun add(fragment:String){
+        raw.append(fragment)
+        val s=raw.toString().replace(Regex("\\s+")," ").trimStart()
+        val end=Regex("""[.!?。！？](?=\s)""").findAll(s).firstOrNull{
+            val prefix=s.take(it.range.last+1)
+            prefix.length>=6 && !Regex("""(?:\b[A-Za-z]|\bMr|\bMrs|\bDr|\bMs|\bProf)\.$""").containsMatchIn(prefix)
+        }?.range?.last?:return
+        if(spoken.isEmpty()&&end<170){
+            spoken=s.take(end+1)
+            emit(spoken,spoken)
+        }
+    }
+    fun finish():String{
+        val full=InfoAnswerLimit.short(raw.toString())
+        if(full.isEmpty())return ""
+        val rest=full.removePrefix(spoken).trim()
+        if(rest.isNotEmpty()&&full.startsWith(spoken))emit(rest,full)
+        return full
+    }
+}

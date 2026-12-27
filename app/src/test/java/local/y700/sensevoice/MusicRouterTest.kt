@@ -2,6 +2,12 @@ package local.y700.sensevoice
 import org.junit.Assert.*
 import org.junit.Test
 class MusicRouterTest{
+    @Test fun previewIsExplicitAndReadOnly(){
+        assertNull(MusicRouter.previewQuery("거실 전등 틀어줘",emptyList()))
+        assertNull(MusicRouter.previewQuery("아이유 좋은 날 틀어줘",emptyList()))
+        assertNull(MusicRouter.previewQuery("멜론 꺼",emptyList()))
+        assertEquals("아이유 좋은 날",MusicRouter.previewQuery("멜론에서 아이유 좋은 날",emptyList()))
+    }
     @Test fun themeRouting(){
         assertEquals(MusicCommand(MusicAction.THEME,"분위기 좋은 음악"),MusicRouter.parse("분위기 좋은 음악 틀어줘"))
         assertEquals(MusicAction.THEME,MusicRouter.parse("재즈 틀어줘")?.action)

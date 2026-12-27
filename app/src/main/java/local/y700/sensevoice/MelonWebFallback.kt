@@ -71,11 +71,23 @@ internal class MelonWebFallback(private val context:Context,client:OkHttpClient)
         fun inspect(hits:List<MelonWebLogic.Hit>,reference:String,allowHints:Boolean):Outcome {
             val found=ArrayList<MelonWebLogic.Track>()
             val ids=hits.mapNotNull{MelonWebLogic.idFromUrl(it.url)}.distinct()
-            for(id in ids.take(3)){
-                if(!active())break
-                val req=Request.Builder().url(melon.newBuilder().addQueryParameter("songId",id).build())
-                    .header("Accept","text/html").build()
-                read(req,1300,1_000_000)?.let{MelonWebLogic.metadata(id,it)}?.let(found::add)
+            if(ids.isNotEmpty()){
+                val pool=java.util.concurrent.Executors.newFixedThreadPool(2)
+                val until=stageEnd
+                try{
+                    val jobs=ids.take(3).map{id->pool.submit<MelonWebLogic.Track?> {
+                        if(!active()||Thread.currentThread().isInterrupted)return@submit null
+                        val req=Request.Builder().url(melon.newBuilder().addQueryParameter("songId",id).build())
+                            .header("Accept","text/html").build()
+                        read(req,1300,1_000_000)?.let{MelonWebLogic.metadata(id,it)}
+                    }}
+                    // Preserve source order and check ambiguity even if result #2 completes first.
+                    for(job in jobs){
+                        try{job.get((until-SystemClock.elapsedRealtime()).coerceAtLeast(0),TimeUnit.MILLISECONDS)?.let(found::add)}
+                        catch(e:InterruptedException){throw e}
+                        catch(_:Exception){}
+                    }
+                }finally{pool.shutdownNow()}
             }
             val direct=accepted(found,reference)
             if(finished(direct))return direct

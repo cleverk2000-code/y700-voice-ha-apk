@@ -68,7 +68,7 @@ internal class GoogleSpeech(private val context:Context,private val window:Voice
         s.done.countDown()
     }
     fun cancel(){val s=current?:return;main.post{finish(s,error="취소됨")}}
-    fun recognize(silenceTimeoutMs:Long=0L,alive:()->Boolean):String{
+    fun recognize(silenceTimeoutMs:Long=0L,partial:((String)->Unit)?=null,alive:()->Boolean):String{
         check(alive()){"취소됨"}
         // Drain the previous end/TTS cue before activating the next microphone session.
         cues.awaitQuiet()
@@ -108,7 +108,7 @@ internal class GoogleSpeech(private val context:Context,private val window:Voice
                         if(text.isNullOrBlank())finish(s,error="인식된 문장이 없습니다.",noSpeech=!s.heard) else finish(s,text=text)
                     }
                     override fun onPartialResults(results:Bundle?){
-                        if(!s.finished.get())results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.takeIf{it.isNotBlank()}?.let{s.heard=true;s.silence?.stop();window.partial(it)}
+                        if(!s.finished.get())results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.takeIf{it.isNotBlank()}?.let{s.heard=true;s.silence?.stop();window.partial(it);partial?.invoke(it)}
                     }
                     override fun onEvent(eventType:Int,params:Bundle?){}
                 })

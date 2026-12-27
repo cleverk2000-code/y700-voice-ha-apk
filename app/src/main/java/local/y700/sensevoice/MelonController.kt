@@ -93,7 +93,25 @@ internal class MelonController(private val c:Context){
         pausedId=null;suppressResume=false
         MelonThemeQueue.finishVoice()
     }
-    fun close(){http.dispatcher.cancelAll();http.connectionPool.evictAll();http.dispatcher.executorService.shutdown()}
+    private val previewWorker=Executors.newSingleThreadExecutor()
+    private data class Preview(val term:String,val future:Future<List<MelonCleanSearch.Track>>)
+    private var preview:Preview?=null
+    @Synchronized fun preview(query:String){
+        val term=MelonWebLogic.lookupText(query)
+        if(preview!=null||term.isBlank())return
+        preview=Preview(term,previewWorker.submit(Callable {
+            MelonCleanSearch(c,http).exactRows(term,1550L){!Thread.currentThread().isInterrupted}
+        }))
+    }
+    @Synchronized fun clearPreview(){preview?.future?.cancel(true);preview=null}
+    @Synchronized private fun takePreview(term:String):Future<List<MelonCleanSearch.Track>>?{
+        val p=preview?:return null
+        preview=null
+        if(p.term==term)return p.future
+        p.future.cancel(true)
+        return null
+    }
+    fun close(){clearPreview();previewWorker.shutdownNow();http.dispatcher.cancelAll();http.connectionPool.evictAll();http.dispatcher.executorService.shutdown()}
     private fun supports(s:MediaController,action:Long)=((s.playbackState?.actions?:0L) and action)!=0L
     private fun open(intent:Intent):Boolean=try{c.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));true}catch(_:Exception){false}
     private fun launch()=c.packageManager.getLaunchIntentForPackage(PACKAGE)?.let{open(it)}?:false
@@ -363,7 +381,17 @@ internal class MelonController(private val c:Context){
             submit("exact"){
                 val term=MelonWebLogic.lookupText(query)
                 if(term.isBlank()||!searching()||left()<600L)emptyList()
-                else resolveRows(term,minOf(1550L,left())).filter{MelonWebLogic.matchesLookup(query,it.title,it.artist)}
+                else {
+                    val pending=takePreview(term)
+                    val warmed=if(pending==null)null else try {
+                        pending.get(minOf(1550L,left()),TimeUnit.MILLISECONDS).takeIf{it.isNotEmpty()}
+                    }catch(e:InterruptedException){throw e}
+                    catch(_:Exception){null}finally{pending.cancel(true)}
+                    if(warmed!=null)android.util.Log.i(MelonBackground.TAG,"RESOLVE_PREVIEW hit")
+                    val exact=warmed?.map{MelonWebLogic.Track(it.id,it.title,it.artists.joinToString(", "),it.album)}
+                        ?:if(searching()&&left()>100L)resolveRows(term,minOf(1550L,left())) else emptyList()
+                    exact.filter{MelonWebLogic.matchesLookup(query,it.title,it.artist)}
+                }
             }
             submit("kakao"){
                 if(!searching()||left()<=600L||MusicSearchKeys.read(c).kakao.isBlank())emptyList()
@@ -377,9 +405,13 @@ internal class MelonController(private val c:Context){
                 val completed=done.poll(wait,TimeUnit.MILLISECONDS)
                 if(completed!=null){
                     received++
-                    try{rows.addAll(completed.get().second)}
+                    var direct=false
+                    try{val result=completed.get();direct=result.first=="exact";rows.addAll(result.second)}
                     catch(e:ExecutionException){logSearchError("parallel",e)}
                     val pick=MelonConsensus.choose(query,rows).track
+                    if(direct&&pick!=null&&rows.distinctBy{it.id}.size==1&&
+                        MelonWebLogic.matches(query,pick.title,pick.artist)&&
+                        norm(MelonWebLogic.lookupText(query))==norm(pick.artist+" "+pick.title))return songs(pick)
                     if(pick!=null&&MelonWebLogic.matches(query,pick.title,pick.artist)&&earlyAt==Long.MAX_VALUE)
                         earlyAt=SystemClock.elapsedRealtime()+220L
                 }
