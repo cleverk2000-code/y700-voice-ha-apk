@@ -137,7 +137,15 @@ internal class FrameInfoOverlay(private val context:Context,private val automati
         followTransitionUntil=SystemClock.elapsedRealtime()+3_000L
         if(power.isInteractive)main.post(poll)
     }
-    fun screenOff(){main.removeCallbacks(poll);followTransitionUntil=0L;foreground=null;foregroundActivity=null;observedForeground=null;observedActivity=null;scanAt=0;eventAt=0;foregroundSince=0L;gate("screen off");hide()}
+    fun screenOff(){
+        main.removeCallbacks(poll)
+        followTransitionUntil=0L
+        scanAt=0;eventAt=0;foreground=null;foregroundActivity=null
+        gate("screen off")
+        // Keep the same Fotoo windows attached across display sleep. Do not
+        // retain private cards over a secure lock screen or another app.
+        if(observedForeground!=PhotoFrameController.DEFAULT_FRAME||keyguard.isKeyguardSecure)hide()
+    }
     fun suspendForVoice(){suspended=true;foregroundSince=0L;hide()}
     fun voiceEnded(){suspended=false;resume()}
     private fun foregroundPackage():String?{
@@ -169,12 +177,17 @@ internal class FrameInfoOverlay(private val context:Context,private val automati
         val calendarOn=p.getBoolean(CALENDAR_KEY,true)
         val allowed=Settings.canDrawOverlays(context)
         val interactive=power.isInteractive
+        if(!interactive){screenOff();return}
         val locked=keyguard.isKeyguardLocked
         val focused=if(allowed&&interactive&&!locked)FotooDateService.focusedAppPackage() else null
         val fromUsage=if(allowed&&interactive&&!locked)foregroundPackage() else null
         val activeFotoo=focused==null&&allowed&&interactive&&!locked&&FotooDateService.hasActiveFotooWindow()
         val pkg=FotooOverlayPolicy.foreground(focused,activeFotoo,fromUsage,PhotoFrameController.DEFAULT_FRAME)
         val activity=if(focused==null&&pkg!=null)foregroundActivity else null
+        if(pkg==null&&observedForeground==PhotoFrameController.DEFAULT_FRAME&&
+            !keyguard.isKeyguardSecure&&allowed&&!suspended&&FrameOverlayHost.enabled(context)&&
+            MotionFrameWake.pending()&&SystemClock.elapsedRealtime()<followTransitionUntil)return
+        if(pkg==PhotoFrameController.DEFAULT_FRAME&&pkg==observedForeground)observedActivity=activity
         if(pkg!=observedForeground||activity!=observedActivity){
             observedForeground=pkg;observedActivity=activity
             foregroundSince=SystemClock.elapsedRealtime()

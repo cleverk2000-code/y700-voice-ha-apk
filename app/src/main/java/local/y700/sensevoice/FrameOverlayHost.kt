@@ -37,7 +37,7 @@ internal object FrameOverlayHost {
     }
 
     fun refresh()=onMain { overlay?.resume() }
-    fun screenOff()=onMain { overlay?.screenOff() }
-    fun voiceBegin()=onMain { overlay?.suspendForVoice() }
+    fun screenOff()=onMain { FrameFade.clear();overlay?.screenOff() }
+    fun voiceBegin()=onMain { FrameFade.clear();overlay?.suspendForVoice() }
     fun voiceFinish()=onMain { overlay?.voiceEnded() }
 }

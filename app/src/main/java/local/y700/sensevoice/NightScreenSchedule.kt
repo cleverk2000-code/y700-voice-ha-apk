@@ -93,6 +93,10 @@ internal object NightScreenSchedule {
         if(due!=null) {
             val interactive=c.getSystemService(PowerManager::class.java).isInteractive
             val secure=c.getSystemService(KeyguardManager::class.java).isKeyguardSecure
+            if(interactive&&!secure&&!FrameService.voiceActive()&&FrameFade.beginNight(c)){
+                schedule(c,wall+RETRY_MS,wall)
+                return
+            }
             val result=NightScreenLogic.screenOff(interactive,secure,FrameService.voiceActive(),FotooDateService::requestNightScreenOff)
             val event=due.day+" "+result.name
             if(loggedResult!=event) {

@@ -74,6 +74,8 @@ class MotionService:Service(){
     private val receiver=object:BroadcastReceiver(){
         override fun onReceive(c:Context,i:Intent){
             if(closed)return
+            if(i.action==Intent.ACTION_SCREEN_OFF)FrameFade.clear()
+            if(i.action==Intent.ACTION_SCREEN_ON)FrameFade.screenOn(applicationContext)
             worker.post{
                 if(i.action==Intent.ACTION_SCREEN_ON||i.action==Intent.ACTION_SCREEN_OFF){
                     resetMotion()
@@ -287,14 +289,14 @@ class MotionService:Service(){
                 val rotation=PersonPresenceLogic.uprightRotation(sensorOrientation,motionDisplayDegrees(this),front)
                 MotionCameraFrame.read(image,rotation,front,now)?.let{previewTarget.accept(it,scorePercent)}
             }
-            if(!personBusy.get()&&now-lastPersonSample>=PersonPresenceLogic.INTERVAL_MS&&now>=warmUntil&&
+            if(!personBusy.get()&&now-lastPersonSample>=(if(FrameFade.closing)100L else PersonPresenceLogic.INTERVAL_MS.toLong())&&now>=warmUntil&&
                 PersonPresenceLogic.maySample(personEnabled(),power.isInteractive,isFrameForeground(),quietNow(),FrameService.voiceActive())){
                 val front=selectedBack!=true
                 val rotation=PersonPresenceLogic.uprightRotation(sensorOrientation,motionDisplayDegrees(this),front)
                 MotionCameraFrame.read(image,rotation,front,now)?.let{queuePresence(it,token)}
             }
             val interval=p.getInt(MotionLogic.INTERVAL,MotionLogic.DEFAULT_INTERVAL).coerceIn(200,2000)
-            if(now-lastSample<interval)return
+            if(now-lastSample<(if(FrameFade.closing)100 else interval))return
             lastSample=now
             val plane=image.planes[0];val buffer=plane.buffer
             val sample=IntArray(32*24)
@@ -366,10 +368,17 @@ class MotionService:Service(){
             MotionFrameWake.begin()
         }else null
         try{
-            releaseDisplay()
+            releaseDisplay(false)
+            if(wake){
+                // Install the shade before asking Android to light the LCD.
+                val ready=java.util.concurrent.CountDownLatch(1)
+                main.post{try{if(!closed)FrameFade.prepare(applicationContext)}finally{ready.countDown()}}
+                ready.await(180,java.util.concurrent.TimeUnit.MILLISECONDS)
+            }
             val flags=PowerManager.SCREEN_BRIGHT_WAKE_LOCK or (if(wake)PowerManager.ACQUIRE_CAUSES_WAKEUP else 0)
             display=power.newWakeLock(flags,"Slideshow:motion-display").apply{setReferenceCounted(false);acquire(hold*1000L)}
             lastRenew=now
+            main.post{if(!closed)FrameFade.renew(applicationContext,hold*1000L)}
             if(request!=null)MotionFrameWake.complete(this,request)
         }catch(e:Exception){
             if(request!=null)MotionFrameWake.cancel(request)
@@ -392,7 +401,9 @@ class MotionService:Service(){
         try{reader?.close()}catch(_:Exception){};reader=null
     }
     private fun releaseCpu(){try{cpu?.let{if(it.isHeld)it.release()}}catch(_:Exception){};cpu=null}
-    private fun releaseDisplay(){try{display?.let{if(it.isHeld)it.release()}}catch(_:Exception){};display=null}
+    private fun releaseDisplay(cancelFade:Boolean=true){
+        if(cancelFade)main.post{FrameFade.stopMotion()}
+        try{display?.let{if(it.isHeld)it.release()}}catch(_:Exception){};display=null}
     override fun onDestroy(){
         closed=true;running=false;instance=null
         if(registered)try{unregisterReceiver(receiver)}catch(_:Exception){}

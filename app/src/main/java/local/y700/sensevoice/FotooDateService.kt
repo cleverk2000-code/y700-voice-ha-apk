@@ -41,7 +41,7 @@ class FotooDateService : AccessibilityService() {
         internal fun hasActiveFotooWindow():Boolean=active?.activeFotooRoot()==true
         internal fun nativeLyricBounds(screenWidth:Int,screenHeight:Int,allowWide:Boolean=false):FotooLayout.Box?=
             active?.findNativeLyrics(screenWidth,screenHeight,allowWide)
-        /** Explicit night schedule only; this is the public accessibility lock action. */
+        /** Scheduled night or motion hold expiry in Fotoo; this is the public accessibility lock action. */
         internal fun requestNightScreenOff():Boolean {
             if(Build.VERSION.SDK_INT<28)return false
             return runCatching{active?.performGlobalAction(AccessibilityService.GLOBAL_ACTION_LOCK_SCREEN)==true}.getOrDefault(false)
@@ -141,6 +141,7 @@ class FotooDateService : AccessibilityService() {
     override fun onDestroy() {
         main.removeCallbacksAndMessages(null)
         if(overlayReceiverRegistered)runCatching{unregisterReceiver(overlayScreen)}
+        FrameFade.clear()
         FrameOverlayHost.detachAccessibility(this)
         if (active === this) { clear(); active = null }
         super.onDestroy()

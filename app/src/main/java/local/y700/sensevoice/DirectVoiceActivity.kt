@@ -522,7 +522,9 @@ class DirectVoiceActivity:Activity(){
         choices(MotionLogic.INTERVAL,"분석 간격",listOf(200,300,500,1000,1500,2000),listOf("0.2초","0.3초","0.5초","1초","1.5초","2초"),500)
         choices(MotionLogic.CONFIRM,"연속 감지 횟수 (오인식 방지)",listOf(1,2,3,4,5),listOf("1회","2회","3회","4회","5회"),2)
         choices(MotionLogic.HOLD,"움직임 후 화면 유지",listOf(15,30,60,120,180,300),listOf("15초","30초","60초","2분","3분","5분"),60)
-        label("감도가 높을수록 작은 움직임에 반응합니다. Fotoo가 켜져 있거나 화면이 어두워진 상태에서도 움직임으로 정상 밝기와 유지 시간을 갱신합니다. 화면 유지 시간이 끝나면 Android 화면 꺼짐 설정이 적용됩니다. 음성 호출 및 HA 이용 중에는 카메라 화면 유지 잠금을 해제합니다.")
+        choices(FadeTiming.KEY,"화면 전환 속도 · 켜짐 / 꺼짐",listOf(300,500,700),
+            listOf("빠름 · 0.3초 / 0.5초","중간 · 0.5초 / 0.7초","느림 · 0.7초 / 0.9초"),FadeTiming.DEFAULT)
+        label("감도가 높을수록 작은 움직임에 반응합니다. Fotoo가 켜져 있거나 화면이 어두워진 상태에서도 움직임으로 정상 밝기와 유지 시간을 갱신합니다. Fotoo에서 접근성 서비스가 연결되고 보안 잠금이 없으면 유지 시간 끝에 부드럽게 소등합니다. 그 외에는 Android 화면 꺼짐 설정을 따릅니다. 음성 호출 및 HA 이용 중에는 카메라 화면 유지 잠금을 해제합니다.")
         section("음악 · 멜론 및 유튜브")
         label("유튜브에서 곡명 틀어줘 · Morphe 우선 재생 / 검색 · 유튜브 꺼줘로 이전 화면 복귀")
         button("웹 검색 보정 API 키 설정"){musicSearchKeyDialog()}
