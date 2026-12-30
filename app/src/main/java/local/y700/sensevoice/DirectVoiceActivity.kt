@@ -262,6 +262,78 @@ class DirectVoiceActivity:Activity(){
             },"voice-route-test").start()
         }
         label("Slideshow 안내음과 음성 응답은 미디어 음량을 따릅니다. 멜론·유튜브의 출력 장치는 변경하지 않습니다. 지정 경로를 확인하지 못하면 다른 스피커로 음성을 보내지 않습니다. Google 인식 서비스 자체의 시스템 소리는 별도입니다.")
+        section("TTS 음성 설정")
+        label("TTS 엔진")
+        val ttsEngines=listOf(VoiceTtsOptions.SUPER,VoiceTtsOptions.GOOGLE)
+        target.addView(Spinner(this).apply{
+            adapter=ArrayAdapter(this@DirectVoiceActivity,android.R.layout.simple_spinner_dropdown_item,
+                listOf("Supertonic 3 · 로컬 신경망 (기본)","Google TTS · 기존 오프라인"))
+            setSelection(ttsEngines.indexOf(VoiceTtsOptions.engine(this@DirectVoiceActivity)).coerceAtLeast(0))
+            onItemSelectedListener=object:AdapterView.OnItemSelectedListener{
+                override fun onItemSelected(parent:AdapterView<*>?,view:View?,position:Int,id:Long){
+                    p.edit().putString(VoiceTtsOptions.ENGINE,ttsEngines[position]).apply()
+                }
+                override fun onNothingSelected(parent:AdapterView<*>?){}
+            }
+        })
+        label("Supertonic 음성 · 한국어/영어")
+        val ttsSpeakers=VoiceTtsOptions.speakers
+        target.addView(Spinner(this).apply{
+            adapter=ArrayAdapter(this@DirectVoiceActivity,android.R.layout.simple_spinner_dropdown_item,
+                ttsSpeakers.map{if(it.startsWith("F"))"여성 "+it.substring(1) else "남성 "+it.substring(1)})
+            setSelection(ttsSpeakers.indexOf(VoiceTtsOptions.speaker(this@DirectVoiceActivity)).coerceAtLeast(0))
+            onItemSelectedListener=object:AdapterView.OnItemSelectedListener{
+                override fun onItemSelected(parent:AdapterView<*>?,view:View?,position:Int,id:Long){
+                    p.edit().putString(VoiceTtsOptions.SPEAKER,ttsSpeakers[position]).apply()
+                }
+                override fun onNothingSelected(parent:AdapterView<*>?){}
+            }
+        })
+        val ttsSpeed=label("읽기 속도 · "+VoiceTtsOptions.rate(this)+"%")
+        target.addView(SeekBar(this).apply{
+            max=50;progress=VoiceTtsOptions.rate(this@DirectVoiceActivity)-75
+            progressTintList=ColorStateList.valueOf(accent)
+            setOnSeekBarChangeListener(object:SeekBar.OnSeekBarChangeListener{
+                override fun onProgressChanged(s:SeekBar?,v:Int,fromUser:Boolean){
+                    ttsSpeed.text="읽기 속도 · "+(v+75)+"%";if(fromUser)p.edit().putInt(VoiceTtsOptions.RATE,v+75).apply()
+                }
+                override fun onStartTrackingTouch(s:SeekBar?){}
+                override fun onStopTrackingTouch(s:SeekBar?){}
+            })
+        })
+        button("Supertonic 음성팩 설정 열기"){
+            val launch=packageManager.getLaunchIntentForPackage(VoiceTtsOptions.SUPER_PACKAGE)
+            if(launch!=null)startActivity(launch) else toast("Ko TTS 엔진을 먼저 설치하세요.")
+        }
+        val ttsTestStatus=label("합성 시험 대기")
+        var ttsTrialBusy=false
+        fun runTtsTrial(audible:Boolean){
+            if(ttsTrialBusy){toast("합성 시험 중입니다.");return}
+            ttsTrialBusy=true;ttsTestStatus.text="음성 합성 중…"
+            val app=applicationContext
+            Thread({
+                val router=VoiceTtsRouter(app)
+                val tmp=java.io.File.createTempFile("tts-trial-",".wav",app.cacheDir)
+                val results=mutableListOf<String>()
+                val out=if(audible)RoutedVoiceAudio(app) else null
+                try{
+                    router.awaitReady(5000)
+                    for(text in listOf("Glimmer.","희미하게 반짝이는 빛이라는 뜻이에요.")){
+                        if(!router.synthesize(text,tmp)){results.add(router.lastResult);break}
+                        results.add(router.lastResult)
+                        if(audible)out?.play(VoicePcmCodec.wave(tmp.readBytes())){!isDestroyed}
+                    }
+                }catch(_:Exception){results.add("합성 시험 실패")}
+                finally{out?.close();router.close();tmp.delete()}
+                handler.post{
+                    ttsTrialBusy=false
+                    if(!isDestroyed)ttsTestStatus.text=results.joinToString("\n").ifBlank{"합성 시험 결과 없음"}
+                }
+            },"tts-settings-trial").start()
+        }
+        button("TTS 무음 합성 시험"){runTtsTrial(false)}
+        button("TTS 예시 듣기"){runTtsTrial(true)}
+        label("Supertonic 음성팩이 준비되지 않으면 Google 오프라인 음성으로 자동 대체합니다. 설정 변경은 다음 응답부터 반영됩니다. 음성 예시 듣기 외에는 스피커가 재생되지 않습니다.")
         section("홈 어시스턴트 · 연결 및 권한")
         button("음성 명령 1회 실행"){launch("send_once")}
         status=label("준비",15f);auth=label("")

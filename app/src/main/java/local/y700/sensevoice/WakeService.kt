@@ -7,8 +7,6 @@ import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.media.*
 import android.os.*
-import android.speech.tts.TextToSpeech
-import android.speech.tts.UtteranceProgressListener
 import android.util.Log
 import io.homeassistant.companion.android.microwakeword.MicroWakeWord
 import okhttp3.*
@@ -19,7 +17,6 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.Locale
 import java.util.Random
-import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
@@ -50,10 +47,8 @@ class WakeService:Service(){
     @Volatile private var speechBusy=false
     private val speechTestRequest=AtomicBoolean(false)
     @Volatile private var request:Call?=null
-    private var tts:TextToSpeech?=null
-    @Volatile private var ttsReady=false
-    private data class Synthesis(val id:String,val done:CountDownLatch=CountDownLatch(1),@Volatile var ok:Boolean=false)
-    @Volatile private var synthesis:Synthesis?=null
+    private var tts:VoiceTtsRouter?=null
+    private val ttsReady get() = tts?.ready() == true
     private var lock:PowerManager.WakeLock?=null
     private val client=OkHttpClient.Builder().connectTimeout(8,TimeUnit.SECONDS).readTimeout(20,TimeUnit.SECONDS)
         .writeTimeout(10,TimeUnit.SECONDS).retryOnConnectionFailure(false).followRedirects(false).followSslRedirects(false).build()
@@ -73,18 +68,7 @@ class WakeService:Service(){
         melon=MelonController(this)
         youtube=YouTubeController(this)
         getSystemService(NotificationManager::class.java).createNotificationChannel(NotificationChannel("wake_local","음성 호출 대기",NotificationManager.IMPORTANCE_LOW))
-        tts=TextToSpeech(this){code->
-            if(code==TextToSpeech.SUCCESS){
-                val engine=tts
-                val voice=engine?.voices?.filter{it.locale.language=="ko"&&!it.isNetworkConnectionRequired}?.maxByOrNull{it.quality}
-                if(voice!=null){engine?.voice=voice;ttsReady=true}
-            }
-        }
-        tts?.setOnUtteranceProgressListener(object:UtteranceProgressListener(){
-            override fun onStart(id:String?){}
-            override fun onDone(id:String?){synthesis?.takeIf{it.id==id}?.let{it.ok=true;it.done.countDown()}}
-            @Deprecated("Deprecated in Java") override fun onError(id:String?){synthesis?.takeIf{it.id==id}?.done?.countDown()}
-        })
+        tts=VoiceTtsRouter(this)
     }
     private fun note():Notification{
         val open=PendingIntent.getActivity(this,11,Intent(this,DirectVoiceActivity::class.java),PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
@@ -965,13 +949,9 @@ class WakeService:Service(){
     private fun synthesizePart(part:String):VoicePcm{
         val temp=java.io.File.createTempFile("voice-part-",".wav",cacheDir)
         try{
-            val task=Synthesis(java.util.UUID.randomUUID().toString())
-            synthesis=task
-            check(tts?.synthesizeToFile(part,Bundle(),temp,task.id)==TextToSpeech.SUCCESS)
-            check(task.done.await(15,TimeUnit.SECONDS)&&task.ok&&alive.get())
-            check(temp.length() in 44L..16000000L)
+            check(tts?.synthesize(part,temp)==true && alive.get())
             return VoicePcmCodec.wave(temp.readBytes())
-        }finally{synthesis=null;tts?.stop();temp.delete()}
+        }finally{temp.delete()}
     }
     private fun speak(text:String,infoError:Boolean?=null){
         var display=text
@@ -982,10 +962,7 @@ class WakeService:Service(){
             val attempts=if(infoError==null)1 else 3
             repeat(attempts){attempt->
                 if(!alive.get())return
-                val task=Synthesis(java.util.UUID.randomUUID().toString())
-                synthesis=task
-                val code=tts?.synthesizeToFile(display.take(400),Bundle(),temp,task.id)
-                if(code!=TextToSpeech.SUCCESS||!task.done.await(15,TimeUnit.SECONDS)||!task.ok||!alive.get()){
+                if(tts?.synthesize(display.take(400),temp)!=true || !alive.get()){
                     if(alive.get())report("한국어 음성 합성 실패")
                     return
                 }
@@ -1003,10 +980,10 @@ class WakeService:Service(){
             }
         }catch(e:InterruptedException){Thread.currentThread().interrupt()}
         catch(_:Exception){if(alive.get())report("음성 합성 또는 재생 실패")}
-        finally{synthesis=null;tts?.stop();temp.delete()}
+        finally{temp.delete()}
     }
     override fun onDestroy(){
-        alive.set(false);running=false;request?.cancel();catalog.cancel();synthesis?.done?.countDown()
+        alive.set(false);running=false;request?.cancel();catalog.cancel()
         if(::google.isInitialized)google.cancel()
         MelonThemeQueue.clear()
         if(::melon.isInitialized)melon.close()
@@ -1016,7 +993,7 @@ class WakeService:Service(){
         if(::screenWake.isInitialized)screenWake.close()
         if(::voiceWindow.isInitialized)voiceWindow.close()
         try{recorder?.stop()}catch(_:Exception){}
-        thread?.interrupt();tts?.stop();tts?.shutdown();tts=null
+        thread?.interrupt();tts?.close();tts=null
         lock?.let{if(it.isHeld)it.release()};lock=null
         lookahead.shutdownNow();catalogWorker.shutdownNow();client.dispatcher.executorService.shutdown();client.connectionPool.evictAll()
         super.onDestroy()
