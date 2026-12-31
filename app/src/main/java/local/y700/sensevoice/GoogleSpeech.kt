@@ -55,6 +55,7 @@ internal class GoogleSpeech(private val context:Context,private val window:Voice
         @Volatile var text:String?=null
         @Volatile var failure:String?=null
         @Volatile var heard=false
+        @Volatile var partialSeen=false
         @Volatile var noSpeech=false
         var recognizer:SpeechRecognizer?=null
         var timeout:Runnable?=null
@@ -128,13 +129,17 @@ internal class GoogleSpeech(private val context:Context,private val window:Voice
                         finish(s,error=errorMessage(code),noSpeech=noSpeechError(code,s.heard))
                     }
                     override fun onResults(results:Bundle?){
-                        val choices=results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION).orEmpty().map{it.trim()}.filter{it.isNotBlank()}.distinct().take(5)
+                        val raw=results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION).orEmpty()
+                        val choices=raw.map{it.trim()}.filter{it.isNotBlank()}.distinct().take(5)
+                        if(!s.finished.get())android.util.Log.i("Y700VoiceFinal","route="+(if(external)"ready_pcm" else "ready_platform")+
+                            " callback=results raw="+raw.size+" nonblank="+raw.count{it.isNotBlank()}+" usable="+choices.size+
+                            " heard="+s.heard+" usablePartial="+s.partialSeen)
                         if(!s.finished.get())lastAlternatives=choices.drop(1)
                         val text=choices.firstOrNull()
                         if(text.isNullOrBlank())finish(s,error="인식된 문장이 없습니다.",noSpeech=!s.heard) else finish(s,text=text)
                     }
                     override fun onPartialResults(results:Bundle?){
-                        if(!s.finished.get())results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.takeIf{it.isNotBlank()}?.let{s.heard=true;s.silence?.stop();window.partial(it);partial?.invoke(it)}
+                        if(!s.finished.get())results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.takeIf{it.isNotBlank()}?.let{s.heard=true;s.partialSeen=true;s.silence?.stop();window.partial(it);partial?.invoke(it)}
                     }
                     override fun onEvent(eventType:Int,params:Bundle?){}
                 })

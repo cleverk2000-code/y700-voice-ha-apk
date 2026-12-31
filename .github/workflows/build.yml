@@ -1,7 +1,7 @@
 name: Build Y700 and HA Voice APKs
 on:
   push:
-    branches: [main, feature/ariya-185c-box, feature/y700-manager]
+    branches: [main, feature/ariya-185c-box, feature/y700-manager, recovery-2.7.67]
   workflow_dispatch:
     inputs:
       publish:
