@@ -451,6 +451,11 @@ internal class MelonController(private val c:Context){
         android.util.Log.i(MelonBackground.TAG,"RECOVERY_RESOLVER ok="+(result.songs.singleOrNull()?.id=="602862199"))
     }
 
+    fun playBoxMatch(hit:JSONObject,alive:()->Boolean):MusicReply {
+        val song=Song(hit.getString("id"),hit.getString("title"),hit.getString("artist"))
+        if(!alive() || session(c)==null) return MusicReply("스피커 연결을 확인해 주세요.",false)
+        return playSongs(listOf(song),alive,6500L,verifyTrack=true)
+    }
     fun boxMatch(query:String,alive:()->Boolean):JSONObject? {
         val match=resolveSearch(query,10000L,alive)
         if(match.ambiguous) return null

@@ -108,12 +108,15 @@ internal class BoxBridge(private val c:Context) {
             val m=player ?: MelonController(c).also{player=it}
             val hit=if(music.action==MusicAction.SEARCH) m.boxMatch(music.query){socket===ws} else null
             ws.send(JSONObject().put("action",music.action.name).put("track",hit ?: JSONObject.NULL).toString())
-            if(!boxSelected(c)) return "멜론에서 아리야 박스 스피커를 먼저 선택해 주세요."
+            
             if(music.action !in setOf(MusicAction.SEARCH,MusicAction.PLAY,MusicAction.PAUSE,MusicAction.STOP,MusicAction.NEXT,MusicAction.PREVIOUS))
                 return "노래 제목을 말해 주세요."
             if(music.action==MusicAction.SEARCH && hit==null) return "가수와 제목을 같이 말해 줄래요?"
-            check(socket===ws && boxSelected(c))
-            val result=m.execute(music){socket===ws && boxSelected(c)}
+            check(socket===ws)
+            if(!selectSpeaker(c,true)) return "멜론에서 아리야 박스 스피커를 먼저 선택해 주세요."
+            val alive={socket===ws && boxSelected(c)}
+            check(alive())
+            val result=if(hit!=null) m.playBoxMatch(hit,alive) else m.execute(music,alive=alive)
             return result.text.ifBlank { if(result.ok) "알겠어요." else "재생하지 못했어요." }
         }
         val q=InfoQuestionRouter.parse(text){false} ?: InfoQuestion(InfoKind.GENERAL)
@@ -128,6 +131,36 @@ internal class BoxBridge(private val c:Context) {
         pool.shutdown()
     }
     companion object {
+        // Only use an exact, enabled Android route. A DLNA-only controller may not
+        // publish one; in that case do not silently play on the local speaker.
+        fun selectSpeaker(c:Context,box:Boolean):Boolean {
+            if(!box && !boxSelected(c)) return true
+            if(box && boxSelected(c)) return true
+            if(android.os.Looper.myLooper()==android.os.Looper.getMainLooper()) return false
+            val selected=java.util.concurrent.FutureTask<Boolean> {
+                val router=c.getSystemService(MediaRouter::class.java) ?: return@FutureTask false
+                val type=MediaRouter.ROUTE_TYPE_LIVE_AUDIO
+                val route=(0 until router.routeCount).map { router.getRouteAt(it) }.singleOrNull {
+                    it.isEnabled && (it.supportedTypes and type)!=0 &&
+                        (if(box) it.name.toString()=="Ariya BOX" else it.name.toString().contains("Edifier",true))
+                } ?: return@FutureTask false
+                router.selectRoute(type,route)
+                true
+            }
+            android.os.Handler(android.os.Looper.getMainLooper()).post(selected)
+            if(!runCatching { selected.get(1,TimeUnit.SECONDS) }.getOrDefault(false)){
+                selected.cancel(false)
+                return false
+            }
+            repeat(15){
+                val current=c.getSystemService(MediaRouter::class.java)?.getSelectedRoute(MediaRouter.ROUTE_TYPE_LIVE_AUDIO)
+                if(box && boxSelected(c)) return true
+                if(!box && current?.name.toString().contains("Edifier",true) &&
+                    MelonController.session(c)?.playbackInfo?.playbackType==MediaController.PlaybackInfo.PLAYBACK_TYPE_LOCAL) return true
+                Thread.sleep(100)
+            }
+            return false
+        }
         fun boxSelected(c:Context):Boolean {
             val active=MelonController.session(c)?.playbackInfo ?: return false
             if(active.playbackType!=MediaController.PlaybackInfo.PLAYBACK_TYPE_REMOTE) return false

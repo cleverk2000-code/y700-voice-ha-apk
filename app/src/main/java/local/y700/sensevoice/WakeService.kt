@@ -290,7 +290,7 @@ class WakeService:Service(){
                         voiceWindow.stage("멜론 명령 처리 중…")
                         val alternates=if(music.action==MusicAction.SEARCH)google.lastAlternatives.mapNotNull{MusicRouter.parse(it,roomNames)}.filter{it.action==MusicAction.SEARCH&&MelonSearchLogic.alternateCompatible(music.query,it.query)}.map{it.query}.distinct().take(2)else emptyList()
                         var choiceEnded=false
-                        val reply=if(BoxBridge.boxSelected(this)) MusicReply("멜론의 외부 스피커 연결을 먼저 해제해 주세요.",false) else melon.execute(music,alternateQueries=alternates,choose=choose@{ options->
+                        val reply=if(!prefs(this).getString("box_url","").isNullOrBlank() && !BoxBridge.selectSpeaker(this,false)) MusicReply("멜론의 외부 스피커 연결을 먼저 해제해 주세요.",false) else melon.execute(music,alternateQueries=alternates,choose=choose@{ options->
                             val menu=options.mapIndexed{i,label->(i+1).toString()+"번. "+label}.joinToString("\n")
                             fun show(){voiceWindow.candidates(text,menu+"\n곡 번호를 말씀하세요.")}
                             show()
