@@ -97,4 +97,46 @@ class WakeInteractionTest {
         assertTrue(FinalRecognition.choices(emptyList()){it}.isEmpty())
         assertTrue(FinalRecognition.choices(listOf(null,""," ")){it}.isEmpty())
     }
+    @Test fun actualEmptyFinalRecoversCompletedMediaWithoutUsingPartialAlone(){
+        val p=FinalPartialHistory()
+        val text="멜론에서 소연의 퇴사할게요 틀어 줘"
+        p.observe("멜론에서 소연의",100)
+        p.observe(text,300)
+        assertNull(p.recover(emptyList(),false,301,FinalRecoveryMode.COMMAND))
+        assertNull(p.recover(emptyList(),true,301,FinalRecoveryMode.NONE))
+        assertEquals(text,p.recover(listOf(""),true,301,FinalRecoveryMode.COMMAND)?.text)
+        assertTrue(FinalRecoveryPolicy.directMedia(text))
+        assertNull(p.recover(listOf("아리야"),true,301,FinalRecoveryMode.COMMAND))
+        assertNull(p.recover(emptyList(),true,8000,FinalRecoveryMode.COMMAND))
+    }
+    @Test fun incompleteAndInvalidLatestPartialCannotRun(){
+        val p=FinalPartialHistory()
+        p.observe("멜론에서 소연의",100)
+        assertNull(p.recover(emptyList(),true,500,FinalRecoveryMode.COMMAND))
+        p.observe("유튜브",600)
+        assertNull(p.recover(emptyList(),true,900,FinalRecoveryMode.COMMAND))
+        p.observe("거실 불 켜줘",1000)
+        p.observe(null,1100)
+        assertNull(p.recover(emptyList(),true,1200,FinalRecoveryMode.COMMAND))
+    }
+    @Test fun recoveredHomeCommandNeverBecomesAMediaCommand(){
+        val p=FinalPartialHistory()
+        p.observe("안방 창문 열어 줘",100)
+        assertFalse(FinalRecoveryPolicy.directMedia("안방 창문 열어 줘"))
+        val recovered=p.recover(emptyList(),true,150,FinalRecoveryMode.COMMAND)
+        assertEquals("안방 창문 열어 줘",recovered?.text)
+        assertFalse(recovered!!.stable)
+        assertTrue(FinalRecoveryPolicy.affirmative("네 실행해"))
+        assertFalse(FinalRecoveryPolicy.affirmative("아니요"))
+        assertNull(p.recover(emptyList(),true,150,FinalRecoveryMode.REPLY))
+    }
+    @Test fun boundedReplyOnlyAcceptsExactAnswer(){
+        val p=FinalPartialHistory()
+        p.observe("네",100)
+        assertEquals("네",p.recover(emptyList(),true,200,FinalRecoveryMode.REPLY)?.text)
+        p.observe("네 거실 불 켜줘",300)
+        assertNull(p.recover(emptyList(),true,400,FinalRecoveryMode.REPLY))
+        p.observe("2번",500)
+        assertEquals("2번",p.recover(emptyList(),true,600,FinalRecoveryMode.REPLY)?.text)
+    }
 }

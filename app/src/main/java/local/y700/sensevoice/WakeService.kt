@@ -217,7 +217,7 @@ class WakeService:Service(){
     }
     private val lookahead=java.util.concurrent.Executors.newSingleThreadScheduledExecutor()
     private fun initialListen(retries:Int,test:Boolean,start:WakePcmStart?=null):String{
-        if(test)return listen(retries,start)
+        if(test)return listen(retries,start,recovery=FinalRecoveryMode.COMMAND)
         melon.clearPreview()
         val areas=cachedAreas.flatMap{listOf(it.name)+it.aliases}
         val musicEnabled=MelonController.enabled(this)
@@ -226,7 +226,7 @@ class WakeService:Service(){
         val used=AtomicBoolean(false)
         var pending:java.util.concurrent.Future<*>?=null
         try{
-            return listen(retries,start){raw->
+            return listen(retries,start,recovery=FinalRecoveryMode.COMMAND){raw->
                 if(!open.get()||used.get()||!alive.get())return@listen
                 pending?.cancel(false)
                 pending=lookahead.schedule(Runnable{
@@ -243,11 +243,11 @@ class WakeService:Service(){
             }
         }finally{synchronized(open){open.set(false)};pending?.cancel(false)}
     }
-    private fun listen(retries:Int,start:WakePcmStart?=null,partial:((String)->Unit)?=null):String{
+    private fun listen(retries:Int,start:WakePcmStart?=null,recovery:FinalRecoveryMode=FinalRecoveryMode.NONE,partial:((String)->Unit)?=null):String{
         if(!replyCaptureIdle())throw SilentCancelVoice()
         check(alive.get()){"취소됨"}
         screenWake.begin()
-        val text=try{google.recognize(VoiceRetry.silenceTimeout(retries),partial,start){alive.get()}.trim()}catch(e:NoSpeechVoice){
+        val text=try{google.recognize(VoiceRetry.silenceTimeout(retries),partial,start,recovery=recovery){alive.get()}.trim()}catch(e:NoSpeechVoice){
             if(VoiceRetry.cancelOnSilence(retries))throw SilentCancelVoice()
             throw e
         }
@@ -328,6 +328,33 @@ class WakeService:Service(){
                         spoken
                     }
                     voiceWindow.recognized(text,SystemClock.elapsedRealtime()-t,test)
+                    // Empty provider final: the completed prior hypothesis is
+                    // not equivalent to an authoritative final transcript.
+                    // Only explicit complete media, read-only questions and
+                    // stable exact room-light commands may proceed automatically.
+                    // Every other recovered command requires a fresh positive reply.
+                    if(google.lastRecovered&&!test){
+                        val names=cachedAreas.flatMap{listOf(it.name)+it.aliases}
+                        val light=AreaControl.parse(text)
+                        val exactLight=google.lastRecoveryStable&&light!=null&&
+                            cachedAreas.filter{AreaControl.exact(light.area,it)}.distinctBy{it.id}.size==1
+                        val videoRoute=YouTubeRouter.parse(text)
+                        val musicRoute=if(MelonController.enabled(this))MusicRouter.parse(text,names)else null
+                        val media=(videoRoute!=null||musicRoute!=null)&&FinalRecoveryPolicy.directMedia(text)
+                        val question=videoRoute==null&&musicRoute==null&&google.lastRecoveryStable&&
+                            prefs(this).getBoolean("voice_groq_enabled",true)&&GroqKeyVault.configured(this)&&
+                            InfoQuestionRouter.parse(text){MusicRouter.areaPrefix(it,names)}!=null
+                        if(!media&&!exactLight&&!question){
+                            val prompt="‘"+text+"’로 인식했어요. 실행할까요? 네 또는 취소라고 말씀해 주세요."
+                            voiceWindow.answer(prompt)
+                            speak(prompt)
+                            val confirmation=listen(maxOf(1,retries),recovery=FinalRecoveryMode.REPLY)
+                            if(!FinalRecoveryPolicy.affirmative(confirmation)){
+                                voiceWindow.answer("실행하지 않았습니다.");return
+                            }
+                            voiceWindow.recognized(text,SystemClock.elapsedRealtime()-t,test)
+                        }
+                    }
                     val video=YouTubeRouter.parse(text)
                     if(video!=null){
                         if(test){voiceWindow.answer("유튜브 명령 시험 성공 · 실제 실행 없음");speak("유튜브 명령 인식에 성공했습니다.");return}
@@ -356,7 +383,7 @@ class WakeService:Service(){
                             speak("어느 곡인가요? "+menu.replace(" · ", " ").replace("\n", ". ")+". 번호를 말씀하세요.")
                             while(alive.get()){
                                 try{
-                                    val selected=MelonVoiceChoice.index(listen(maxOf(1,retries)),options.size)
+                                    val selected=MelonVoiceChoice.index(listen(maxOf(1,retries),recovery=FinalRecoveryMode.REPLY),options.size)
                                     if(selected!=null)return@choose selected
                                     throw RetryableVoice("목록에 있는 곡 번호를 말씀해 주세요.")
                                 }catch(e:RetryableVoice){
@@ -415,7 +442,7 @@ class WakeService:Service(){
                                     var selectedArea:NamedTarget?=null
                                     while(alive.get()&&selectedArea==null){
                                         try{
-                                            val answer=listen(retries)
+                                            val answer=listen(retries,recovery=FinalRecoveryMode.REPLY)
                                             val index=NameMatcher.selection(answer,options)?:throw RetryableVoice("어느 구역인지 확인하지 못했습니다.")
                                             selectedArea=areas[index]
                                         }catch(e:RetryableVoice){
@@ -465,7 +492,7 @@ class WakeService:Service(){
                                 var selection:NameChoice?=null
                                 while(alive.get()&&selection==null){
                                     try{
-                                        val answer=listen(retries)
+                                        val answer=listen(retries,recovery=FinalRecoveryMode.REPLY)
                                         val selected=NameMatcher.selection(answer,choices)?:throw RetryableVoice("어느 기기인지 확인하지 못했습니다.")
                                         selection=choices[selected]
                                     }catch(e:RetryableVoice){
@@ -533,7 +560,7 @@ class WakeService:Service(){
             voiceWindow.begin(true)
             try{
                 val started=SystemClock.elapsedRealtime()
-                val text=google.recognize(2500L){alive.get()}.trim()
+                val text=google.recognize(2500L,recovery=FinalRecoveryMode.COMMAND){alive.get()}.trim()
                 check(text.isNotBlank()){ "인식된 말이 없습니다." }
                 testStatus="인식: "+text
                 voiceWindow.recognized(text,SystemClock.elapsedRealtime()-started,true)
