@@ -106,7 +106,7 @@ internal object MotionLogic{
     /** Camera wake is independent of any running frame service or launcher task. */
     fun decide(optedIn:Boolean,quiet:Boolean,voiceBusy:Boolean,interactive:Boolean,frameForeground:Boolean,
                sinceRenew:Long,sinceWake:Long):Wake {
-        if(!optedIn||quiet||voiceBusy||!canRefresh(interactive,frameForeground,sinceRenew,sinceWake))return Wake.NONE
+        if(!optedIn||quiet||(voiceBusy&&!interactive)||!canRefresh(interactive,frameForeground,sinceRenew,sinceWake))return Wake.NONE
         return if(interactive)Wake.HOLD_FRAME else Wake.WAKE_FRAME
     }
     fun cutoff(sensitivity:Int)=0.23-0.19*sensitivity.coerceIn(1,100)/100.0

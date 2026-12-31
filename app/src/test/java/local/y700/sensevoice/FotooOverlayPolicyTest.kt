@@ -23,4 +23,12 @@ class FotooOverlayPolicyTest {
         assertEquals(fotoo,FotooOverlayPolicy.foreground(null,false,fotoo,fotoo))
         assertNull(FotooOverlayPolicy.foreground(null,false,null,fotoo))
     }
+    @Test fun shortGapsKeepCardsButRealAppChangesWinImmediately(){
+        assertTrue(FotooOverlayPolicy.retain(true,null,false,false,true,800))
+        assertFalse(FotooOverlayPolicy.retain(true,null,false,false,true,1501))
+        assertFalse(FotooOverlayPolicy.retain(true,null,true,true,true,0))
+        assertFalse(FotooOverlayPolicy.retain(true,null,false,false,false,0))
+        for(pkg in listOf("com.zui.launcher","com.iloen.melon","local.y700.googlevoice"))
+            assertFalse(FotooOverlayPolicy.retain(true,pkg,false,false,true,0))
+    }
 }

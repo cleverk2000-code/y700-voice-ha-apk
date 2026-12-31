@@ -11,8 +11,13 @@ import android.view.*
 internal class MusicOverlay(private val c:Context){
     private val wm=c.getSystemService(WindowManager::class.java)
     private var view:MusicView?=null
-    fun update(info:MusicInfo?,transparency:Int){
+    private var lastPlaying=0L
+    fun update(info:MusicInfo?,transparency:Int,enabled:Boolean=true){
+        val now=android.os.SystemClock.elapsedRealtime()
+        // Session metadata can briefly vanish on ducking or a track change.
+        if(enabled&&info==null&&view!=null&&now-lastPlaying<2000L)return
         if(info==null){hide();return}
+        lastPlaying=now
         val metrics=c.resources.displayMetrics
         val bounds=if(Build.VERSION.SDK_INT>=30)wm.currentWindowMetrics.bounds else null
         val rail=FotooLayout.rail(bounds?.width()?:metrics.widthPixels,bounds?.height()?:metrics.heightPixels,true)

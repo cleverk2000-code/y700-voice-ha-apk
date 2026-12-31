@@ -6,13 +6,13 @@ internal object PersonPresenceLogic {
     const val INTERVAL_MS = 4000L
     const val THRESHOLD = .65f
 
-    fun maySample(enabled:Boolean, interactive:Boolean, eligible:Boolean, quiet:Boolean, voiceBusy:Boolean) =
-        enabled && interactive && eligible && !quiet && !voiceBusy
+    fun maySample(enabled:Boolean, interactive:Boolean, eligible:Boolean, quiet:Boolean) =
+        enabled && interactive && eligible && !quiet
 
     fun mayHold(score:Float, ageMs:Long, enabled:Boolean, interactive:Boolean, eligible:Boolean,
-                quiet:Boolean, voiceBusy:Boolean) =
+                quiet:Boolean) =
         score.isFinite() && score >= THRESHOLD && ageMs in 0L..2000L &&
-            maySample(enabled,interactive,eligible,quiet,voiceBusy)
+            maySample(enabled,interactive,eligible,quiet)
 
     fun legacyHandlesMotion(googleEnabled:Boolean, interactive:Boolean) = !googleEnabled || !interactive
 

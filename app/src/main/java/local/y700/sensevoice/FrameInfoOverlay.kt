@@ -59,8 +59,8 @@ internal class FrameInfoOverlay(private val context:Context,private val automati
             }
             v.post(apply);v.postDelayed(apply,250);v.postDelayed(apply,1000)
         }
-        fun shouldShow(enabled:Boolean,busy:Boolean,interactive:Boolean,locked:Boolean,allowed:Boolean,pkg:String?)=
-            enabled&&!busy&&interactive&&!locked&&allowed&&pkg==PhotoFrameController.DEFAULT_FRAME
+        fun shouldShow(enabled:Boolean,interactive:Boolean,locked:Boolean,allowed:Boolean,pkg:String?)=
+            enabled&&interactive&&!locked&&allowed&&pkg==PhotoFrameController.DEFAULT_FRAME
         fun overlayForeground(focusedApp:String?,usageEventApp:String?)=focusedApp?:usageEventApp
         fun cardAlpha(transparency:Int)=((100-transparency.coerceIn(0,100))*255/100)
         /** Shared translucent card surface for weather, calendar and synchronized lyrics. */
@@ -104,7 +104,7 @@ internal class FrameInfoOverlay(private val context:Context,private val automati
     private val lyrics=LyricsOverlay(context)
     private val location=PhotoLocationOverlay(context)
     private var closed=false
-    private var suspended=false
+    private var unknownSince:Long?=null
     private var foreground:String?=null
     private var foregroundActivity:String?=null
     private var scanAt=0L
@@ -126,7 +126,7 @@ internal class FrameInfoOverlay(private val context:Context,private val automati
     private val poll=object:Runnable{
         override fun run(){
             if(closed)return
-            tick()
+            try{tick()}catch(e:Exception){android.util.Log.w("Y700Frame","Overlay refresh failed",e)}
             if(power.isInteractive&&(automaticFrame()||observedForeground==PhotoFrameController.DEFAULT_FRAME||
                 SystemClock.elapsedRealtime()<followTransitionUntil))main.postDelayed(this,600)
         }
@@ -140,14 +140,13 @@ internal class FrameInfoOverlay(private val context:Context,private val automati
     fun screenOff(){
         main.removeCallbacks(poll)
         followTransitionUntil=0L
+        unknownSince=null
         scanAt=0;eventAt=0;foreground=null;foregroundActivity=null
         gate("screen off")
         // Keep the same Fotoo windows attached across display sleep. Do not
         // retain private cards over a secure lock screen or another app.
         if(observedForeground!=PhotoFrameController.DEFAULT_FRAME||keyguard.isKeyguardSecure)hide()
     }
-    fun suspendForVoice(){suspended=true;foregroundSince=0L;hide()}
-    fun voiceEnded(){suspended=false;resume()}
     private fun foregroundPackage():String?{
         if(!PhotoFrameController.usageAllowed(context))return null
         val now=System.currentTimeMillis()
@@ -184,26 +183,28 @@ internal class FrameInfoOverlay(private val context:Context,private val automati
         val activeFotoo=focused==null&&allowed&&interactive&&!locked&&FotooDateService.hasActiveFotooWindow()
         val pkg=FotooOverlayPolicy.foreground(focused,activeFotoo,fromUsage,PhotoFrameController.DEFAULT_FRAME)
         val activity=if(focused==null&&pkg!=null)foregroundActivity else null
-        if(pkg==null&&observedForeground==PhotoFrameController.DEFAULT_FRAME&&
-            !keyguard.isKeyguardSecure&&allowed&&!suspended&&FrameOverlayHost.enabled(context)&&
-            MotionFrameWake.pending()&&SystemClock.elapsedRealtime()<followTransitionUntil)return
+        val now=SystemClock.elapsedRealtime()
+        if(pkg==null||locked){
+            val since=unknownSince?:now.also{unknownSince=it}
+            if(FotooOverlayPolicy.retain(observedForeground==PhotoFrameController.DEFAULT_FRAME,
+                    pkg,locked,keyguard.isKeyguardSecure,allowed&&FrameOverlayHost.enabled(context),now-since))return
+        }else unknownSince=null
         if(pkg==PhotoFrameController.DEFAULT_FRAME&&pkg==observedForeground)observedActivity=activity
         if(pkg!=observedForeground||activity!=observedActivity){
             observedForeground=pkg;observedActivity=activity
             foregroundSince=SystemClock.elapsedRealtime()
             hide()
         }
-        if(automaticFrame()&&!suspended&&power.isInteractive&&!keyguard.isKeyguardLocked&&VideoReturn.inVideoSession()){
+        if(automaticFrame()&&!FrameService.voiceActive()&&power.isInteractive&&!keyguard.isKeyguardLocked&&VideoReturn.inVideoSession()){
             if(VideoReturn.observe(pkg,VideoReturn.isHome(context,pkg),context.packageName)){
                 VideoReturn.goFrame(context)
                 hide();return
             }
         }
         val frameEnabled=FrameOverlayHost.enabled(context)
-        if(!shouldShow(frameEnabled,suspended,interactive,locked,allowed,pkg)){
+        if(!shouldShow(frameEnabled,interactive,locked,allowed,pkg)){
             gate(when {
                 !frameEnabled->"frame disabled"
-                suspended->"voice active"
                 !interactive||locked->"screen inactive"
                 !allowed->"overlay permission unavailable"
                 pkg==null->"foreground unavailable"
@@ -222,18 +223,20 @@ internal class FrameInfoOverlay(private val context:Context,private val automati
         showGear()
         FotooDateService.refresh()
         location.update(FotooDateService.caption)
-        val enabled=MelonController.enabled(context)
-        val showMusic=p.getBoolean(MelonController.OVERLAY,true)
-        val alpha=p.getInt(MelonController.TRANSPARENCY,DEFAULT_TRANSPARENCY)
-        val controller=if(enabled)MelonController.session(context) else null
-        val musicInfo=if(showMusic)MelonController.info(controller) else null
-        music.update(musicInfo,alpha)
-        val lyricOn=p.getBoolean(LyricLogic.SHOW,true)
-        val mode=LyricLogic.mode(p)
-        val config="enabled=$enabled show=$lyricOn mode=$mode"
-        if(config!=lyricConfig){lyricConfig=config;android.util.Log.i("Y700Lyrics",config)}
-        if(enabled&&lyricOn&&LyricLogic.usesLrc(mode))lyrics.update(controller,alpha,musicInfo!=null,p.getInt(LyricLogic.OFFSET,0),mode==LyricLogic.HYBRID)
-        else lyrics.hide()
+        try{
+            val enabled=MelonController.enabled(context)
+            val showMusic=p.getBoolean(MelonController.OVERLAY,true)
+            val alpha=p.getInt(MelonController.TRANSPARENCY,DEFAULT_TRANSPARENCY)
+            val controller=if(enabled)MelonController.session(context) else null
+            val musicInfo=if(showMusic)MelonController.info(controller) else null
+            music.update(musicInfo,alpha,enabled&&showMusic)
+            val lyricOn=p.getBoolean(LyricLogic.SHOW,true)
+            val mode=LyricLogic.mode(p)
+            val config="enabled=$enabled show=$lyricOn mode=$mode"
+            if(config!=lyricConfig){lyricConfig=config;android.util.Log.i("Y700Lyrics",config)}
+            if(enabled&&lyricOn&&LyricLogic.usesLrc(mode))lyrics.update(controller,alpha,musicInfo!=null,p.getInt(LyricLogic.OFFSET,0),mode==LyricLogic.HYBRID)
+            else lyrics.hide()
+        }catch(e:Exception){android.util.Log.w("Y700Frame","Music refresh failed",e)}
         if(!weatherOn&&!calendarOn){hideBottom();return}
         if(weatherOn){
             val key=(p.getString("remote_url",DEFAULT_HA_URL)?:DEFAULT_HA_URL)+"|"+p.getString("frame_weather_entity","")+"|"+p.getBoolean("frame_open_meteo",true)
@@ -268,6 +271,7 @@ internal class FrameInfoOverlay(private val context:Context,private val automati
             prepareImmersive(it)
             try{
                 wm.addView(it,lp);view=it
+                android.util.Log.i("Y700Frame","CARDS_ATTACHED")
                 reassertImmersive(it)
             }catch(_:Exception){return}
         }
@@ -315,7 +319,7 @@ internal class FrameInfoOverlay(private val context:Context,private val automati
         try{wm.addView(g,lp);gear=g;reassertImmersive(g)}catch(_:Exception){}
     }
     private fun hideGear(){val g=gear;gear=null;if(g!=null)try{wm.removeViewImmediate(g)}catch(_:Exception){}}
-    private fun hideBottom(){val v=view;view=null;if(v!=null)try{wm.removeViewImmediate(v)}catch(_:Exception){}}
+    private fun hideBottom(){val v=view;view=null;if(v!=null)try{wm.removeViewImmediate(v);android.util.Log.i("Y700Frame","CARDS_REMOVED")}catch(_:Exception){}}
     private fun hide(){hideGear();hideBottom();music.hide();lyrics.hide();location.hide()}
     fun close(){closed=true;main.removeCallbacksAndMessages(null);hide();lyrics.close();source.close();worker.shutdownNow()}
 }

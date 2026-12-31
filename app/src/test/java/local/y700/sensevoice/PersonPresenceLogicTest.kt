@@ -12,13 +12,12 @@ class PersonPresenceLogicTest {
     }
     @Test fun personCanOnlyRenewExistingFrame(){
         fun hold(score:Float=.85f, age:Long=50, enabled:Boolean=true, on:Boolean=true, frame:Boolean=true,
-                 quiet:Boolean=false,busy:Boolean=false)=PersonPresenceLogic.mayHold(score,age,enabled,on,frame,quiet,busy)
+                 quiet:Boolean=false)=PersonPresenceLogic.mayHold(score,age,enabled,on,frame,quiet)
         assertTrue(hold())
         assertFalse(hold(on=false))
         assertFalse(hold(frame=false))
         assertFalse(hold(enabled=false))
         assertFalse(hold(quiet=true))
-        assertFalse(hold(busy=true))
         assertFalse(hold(score=.5f))
         assertFalse(hold(score=Float.NaN))
         assertFalse(hold(age=2500))

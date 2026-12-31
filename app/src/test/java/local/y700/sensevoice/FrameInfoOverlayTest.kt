@@ -3,14 +3,13 @@ import org.junit.Assert.*
 import org.junit.Test
 class FrameInfoOverlayTest{
     @Test fun onlyFotooAndUnlockedInteractiveScreen(){
-        assertTrue(FrameInfoOverlay.shouldShow(true,false,true,false,true,"com.bo.fotoo"))
-        assertFalse(FrameInfoOverlay.shouldShow(true,true,true,false,true,"com.bo.fotoo"))
-        assertFalse(FrameInfoOverlay.shouldShow(true,false,true,false,true,"io.homeassistant.companion.android"))
-        assertFalse(FrameInfoOverlay.shouldShow(true,false,true,false,false,"com.bo.fotoo"))
-        assertFalse(FrameInfoOverlay.shouldShow(true,false,false,false,true,"com.bo.fotoo"))
-        assertFalse(FrameInfoOverlay.shouldShow(true,false,true,true,true,"com.bo.fotoo"))
-        assertFalse(FrameInfoOverlay.shouldShow(false,false,true,false,true,"com.bo.fotoo"))
-        assertFalse(FrameInfoOverlay.shouldShow(true,false,true,false,true,null))
+        assertTrue(FrameInfoOverlay.shouldShow(true,true,false,true,"com.bo.fotoo"))
+        assertFalse(FrameInfoOverlay.shouldShow(true,true,false,true,"io.homeassistant.companion.android"))
+        assertFalse(FrameInfoOverlay.shouldShow(true,true,false,false,"com.bo.fotoo"))
+        assertFalse(FrameInfoOverlay.shouldShow(true,false,false,true,"com.bo.fotoo"))
+        assertFalse(FrameInfoOverlay.shouldShow(true,true,true,true,"com.bo.fotoo"))
+        assertFalse(FrameInfoOverlay.shouldShow(false,true,false,true,"com.bo.fotoo"))
+        assertFalse(FrameInfoOverlay.shouldShow(true,true,false,true,null))
     }
     @Test fun focusedAppOutranksStaleUsageEvent(){
         assertEquals("com.bo.fotoo",FrameInfoOverlay.overlayForeground("com.bo.fotoo","com.iloen.melon"))

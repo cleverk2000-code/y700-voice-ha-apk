@@ -88,7 +88,10 @@ internal class PhotoFrameController(private val context:Context){
     }
     private val showFrame=Runnable{
         if(!closed&&!VideoReturn.inVideoSession()&&mayShowFrame(enabled(context),busy,power.isInteractive,keyguard.isKeyguardLocked))
-            open(prefs(context).getString("frame_package",DEFAULT_FRAME)?:DEFAULT_FRAME)
+        {
+            val target=prefs(context).getString("frame_package",DEFAULT_FRAME)?:DEFAULT_FRAME
+            if(currentFrameForeground(context,target))FrameOverlayHost.refresh() else open(target)
+        }
     }
     // A screen-on notification is not an instruction to relaunch an already visible frame.
     private val showFrameOnWake=Runnable{

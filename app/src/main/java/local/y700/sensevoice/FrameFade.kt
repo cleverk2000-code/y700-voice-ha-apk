@@ -42,7 +42,7 @@ internal object FrameFade {
     private val expiry=Runnable{reset()}
     private var timer:Runnable?=null
     private fun speed(c:Context)=prefs(c).getInt(FadeTiming.KEY,FadeTiming.DEFAULT)
-    private fun eligible(c:Context)=!MasterPause.paused(c)&&!FrameService.voiceActive()&&
+    private fun eligible(c:Context)=!MasterPause.paused(c)&&
         !c.getSystemService(KeyguardManager::class.java).isKeyguardSecure&&
         prefs(c).getString("frame_package",PhotoFrameController.DEFAULT_FRAME)==PhotoFrameController.DEFAULT_FRAME
     private fun visible(c:Context)=eligible(c)&&c.getSystemService(PowerManager::class.java).isInteractive&&
@@ -138,12 +138,21 @@ internal object FrameFade {
         cancelTimer()
         if(night)return
         if(closing)animate(c,true){reset()}
-        val task=Runnable {
-            timer=null
-            if(!MotionService.running||!prefs(c).getBoolean(MotionLogic.ENABLED,false)||
-                NightScreenSchedule.quiet(c)||!visible(c))return@Runnable
-            close(c,false)
+        val task=object:Runnable{
+            private var retries=0
+            override fun run(){
+                if(timer!==this)return
+                timer=null
+                if(FrameService.voiceActive()||!MotionService.running||!prefs(c).getBoolean(MotionLogic.ENABLED,false)||
+                    NightScreenSchedule.quiet(c))return
+                if(visible(c)){close(c,false);return}
+                if(retries++<6&&eligible(c)&&c.getSystemService(PowerManager::class.java).isInteractive){
+                    timer=this
+                    main.postDelayed(this,200L)
+                }
+            }
         }
+        android.util.Log.d("Y700Frame","FADE_ARM holdMs="+holdMs)
         timer=task
         main.postDelayed(task,(holdMs-FadeTiming.duration(speed(c),false)).coerceAtLeast(0))
     }
@@ -157,10 +166,11 @@ internal object FrameFade {
     }
     private fun close(c:Context,scheduled:Boolean):Boolean {
         if(Build.VERSION.SDK_INT<28||!attach(c,1f))return false
+        android.util.Log.i("Y700Frame","FADE_CLOSE scheduled="+scheduled)
         night=scheduled
         animate(c,false){
             val valid=visible(c)&&if(scheduled)NightScreenSchedule.quiet(c)
-                else MotionService.running&&prefs(c).getBoolean(MotionLogic.ENABLED,false)&&!NightScreenSchedule.quiet(c)
+                else !FrameService.voiceActive()&&MotionService.running&&prefs(c).getBoolean(MotionLogic.ENABLED,false)&&!NightScreenSchedule.quiet(c)
             if(!valid||!FotooDateService.requestNightScreenOff()) {
                 animate(c,true){reset()}
             }else{

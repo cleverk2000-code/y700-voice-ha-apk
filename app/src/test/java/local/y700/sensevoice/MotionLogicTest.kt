@@ -31,6 +31,11 @@ class MotionLogicTest{
         assertEquals(MotionLogic.Wake.NONE,MotionLogic.decide(true,false,false,true,false,1000,9000))
         assertEquals(MotionLogic.Wake.HOLD_FRAME,MotionLogic.decide(true,false,false,true,true,1000,9000))
     }
+    @Test fun voiceDoesNotInterruptAnActiveFrame(){
+        assertEquals(MotionLogic.Wake.HOLD_FRAME,MotionLogic.decide(true,false,true,true,true,1200,6000))
+        assertEquals(MotionLogic.Wake.NONE,MotionLogic.decide(true,false,true,true,false,1200,6000))
+        assertEquals(MotionLogic.Wake.NONE,MotionLogic.decide(true,true,true,true,true,1200,6000))
+    }
     @Test fun nightPausesUntilMorningButManualOffAndVoiceRemainBlocked(){
         val night=MotionLogic.quiet(6*60+59,23*60,7*60)
         val morning=MotionLogic.quiet(7*60,23*60,7*60)

@@ -32,6 +32,12 @@ class MotionService:Service(){
             val service=instance?:return false
             return service.worker.post{try{service.evaluate()}finally{done()}}
         }
+        internal fun voiceTransition(){
+            instance?.let{ service -> service.worker.post{
+                service.renewAfterVoice=true
+                service.evaluate()
+            }}
+        }
         internal fun settingsChanged(){instance?.let{
             it.worker.post{it.resetMotion();it.evaluate()}
         }}
@@ -68,6 +74,10 @@ class MotionService:Service(){
     private var display:PowerManager.WakeLock?=null
     private var lastWake=0L
     private var lastRenew=0L
+    private var frameVisible=false
+    private var renewAfterVoice=false
+    private var missingSince:Long?=null
+    private var nextAudit=0L
     private var registered=false
     @Volatile private var closed=false
     private val tick=Runnable{evaluate()}
@@ -78,6 +88,7 @@ class MotionService:Service(){
             if(i.action==Intent.ACTION_SCREEN_ON)FrameFade.screenOn(applicationContext)
             worker.post{
                 if(i.action==Intent.ACTION_SCREEN_ON||i.action==Intent.ACTION_SCREEN_OFF){
+                    frameVisible=false;missingSince=null
                     resetMotion()
                     val settling=if(i.action==Intent.ACTION_SCREEN_OFF)3000L else 1200L
                     warmUntil=maxOf(warmUntil,SystemClock.elapsedRealtime()+settling)
@@ -211,8 +222,36 @@ class MotionService:Service(){
         val now=SystemClock.elapsedRealtime()
         if(MotionLogic.stalled(now,lastFrame,session!=null))fail(epoch,"프레임 10초 미수신 · 카메라 재연결")
         if(camera==null&&!opening&&now>=retryAfter)openCamera(back)
-        if(FrameService.voiceActive()||
-            (display?.isHeld==true&&power.isInteractive&&!MotionFrameWake.pending()&&SystemClock.elapsedRealtime()-lastWake>4000L&&!isFrameForeground()))releaseDisplay()
+        // Music metadata changes never extend the display timeout. Only entry,
+        // voice interaction and real motion/person detections renew the hold.
+        val interactive=power.isInteractive
+        val visible=interactive&&isFrameForeground()&&!getSystemService(KeyguardManager::class.java).isKeyguardLocked
+        if(visible){
+            missingSince=null
+            val hold=p.getInt(MotionLogic.HOLD,MotionLogic.DEFAULT_HOLD).coerceIn(15,300)
+            val speaking=FrameService.voiceActive()
+            if(!frameVisible||renewAfterVoice||(speaking&&now-lastRenew>=hold*500L)){
+                if(!MotionFrameWake.pending()||display?.isHeld!=true||renewAfterVoice)
+                    onMotion(now,hold,true)
+                renewAfterVoice=false
+            }
+            frameVisible=true
+        }else if(!interactive){
+            frameVisible=false
+            missingSince=null
+        }else{
+            val since=missingSince?:now.also{missingSince=it}
+            if(now-since>=1500L&&!MotionFrameWake.pending()){
+                frameVisible=false
+                if(display?.isHeld==true)releaseDisplay()
+            }
+        }
+        if(now>=nextAudit){
+            Log.i("Y700Motion","FRAME_CHECK visible="+visible+" camera="+(session!=null)+
+                " recent="+(lastFrame>0&&now-lastFrame<5000)+" hold="+(display?.isHeld==true)+
+                " person="+personEnabled()+" voice="+FrameService.voiceActive())
+            nextAudit=now+15000
+        }
         worker.postDelayed(tick,1000)
     }
     @Suppress("MissingPermission")
@@ -290,7 +329,7 @@ class MotionService:Service(){
                 MotionCameraFrame.read(image,rotation,front,now)?.let{previewTarget.accept(it,scorePercent)}
             }
             if(!personBusy.get()&&now-lastPersonSample>=(if(FrameFade.closing)100L else PersonPresenceLogic.INTERVAL_MS.toLong())&&now>=warmUntil&&
-                PersonPresenceLogic.maySample(personEnabled(),power.isInteractive,isFrameForeground(),quietNow(),FrameService.voiceActive())){
+                PersonPresenceLogic.maySample(personEnabled(),power.isInteractive,isFrameForeground(),quietNow())){
                 val front=selectedBack!=true
                 val rotation=PersonPresenceLogic.uprightRotation(sensorOrientation,motionDisplayDegrees(this),front)
                 MotionCameraFrame.read(image,rotation,front,now)?.let{queuePresence(it,token)}
@@ -337,7 +376,7 @@ class MotionService:Service(){
                     val now=SystemClock.elapsedRealtime()
                     if(!closed&&token==epoch&&revision==presenceRevision&&
                         PersonPresenceLogic.mayHold(score,now-frame.capturedAt,personEnabled(),
-                            power.isInteractive,isFrameForeground(),quietNow(),FrameService.voiceActive())){
+                            power.isInteractive,isFrameForeground(),quietNow())){
                         onMotion(now,prefs(this).getInt(MotionLogic.HOLD,MotionLogic.DEFAULT_HOLD).coerceIn(15,300),true)
                     }
                 }

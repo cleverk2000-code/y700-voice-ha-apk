@@ -23,7 +23,7 @@ internal object FrameOverlayHost {
 
     private fun connect(c:Context) {
         if(overlay==null)overlay=FrameInfoOverlay(c.applicationContext){frame!=null}
-        if(FrameService.voiceActive())overlay?.suspendForVoice() else overlay?.voiceEnded()
+        overlay?.resume()
     }
 
     fun attachFrame(c:Context,owner:Any)=onMain { frame=owner;connect(c) }
@@ -38,6 +38,6 @@ internal object FrameOverlayHost {
 
     fun refresh()=onMain { overlay?.resume() }
     fun screenOff()=onMain { FrameFade.clear();overlay?.screenOff() }
-    fun voiceBegin()=onMain { FrameFade.clear();overlay?.suspendForVoice() }
-    fun voiceFinish()=onMain { overlay?.voiceEnded() }
+    fun voiceBegin()=onMain { overlay?.resume();MotionService.voiceTransition() }
+    fun voiceFinish()=onMain { overlay?.resume();MotionService.voiceTransition() }
 }
