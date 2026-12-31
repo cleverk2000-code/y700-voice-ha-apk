@@ -46,7 +46,8 @@ class DirectVoiceActivity:Activity(){
         val url=remoteUrl(prefs(this@DirectVoiceActivity).getString("remote_url",DEFAULT_HA_URL)?:DEFAULT_HA_URL)
         val provider=GoogleSpeech.component(this@DirectVoiceActivity)
         status.text="상태: "+WakeService.status+"\n구글 인식 서비스: "+(provider?.packageName?:"없음 · Google 앱 설치/활성화 확인")
-        auth.text="HA 인증: "+(if(url!=null&&AuthVault.get(this@DirectVoiceActivity,url)!=null)"등록됨" else "미등록")+"\n팝업 권한: "+(if(Settings.canDrawOverlays(this@DirectVoiceActivity))"허용" else "미허용")
+        hasAuth=url!=null&&AuthVault.get(this@DirectVoiceActivity,url)!=null
+        auth.text="HA 인증: "+(if(hasAuth)"등록됨" else "미등록")+"\n팝업 권한: "+(if(Settings.canDrawOverlays(this@DirectVoiceActivity))"허용" else "미허용")
         frameStatus.text=if(FrameService.running)"●  "+FrameService.status else "○  "+FrameService.status
         frameStatus.setTextColor(stateColor(FrameService.running))
         voiceStatus.text=if(restarting)"◌  재시작 중" else if(WakeService.running)"●  "+WakeService.status else "○  "+WakeService.status
@@ -60,27 +61,167 @@ class DirectVoiceActivity:Activity(){
         val second=WakeService.testMicSecondPercent
         voiceTestSecondMeter.visibility=if(second==null)View.GONE else View.VISIBLE
         voiceTestSecondMeter.progress=second?:0
+        updateDashboard()
         handler.postDelayed(this,800)
     }}
+        
+    private enum class Page(val title:String,val hint:String,val tint:Int,val icon:Int){
+        VOICE("음성","호출어 · 마이크 · 목소리",0x81CAFF,android.R.drawable.ic_btn_speak_now),
+        MUSIC("음악","멜론 · 유튜브 · 가사",0x81E0BC,android.R.drawable.ic_media_play),
+        FRAME("Fotoo","액자 · 날씨 · 촬영 장소",0xFFD299,android.R.drawable.ic_menu_gallery),
+        MOTION("화면과 감지","카메라 · 야간 · 화면 전환",0xC5B1FF,android.R.drawable.ic_menu_camera),
+        HOME("스마트홈","Home Assistant · 권한",0x91E2EB,android.R.drawable.ic_menu_manage),
+        INFO("일반 질문","Groq · 날씨 · 단어 뜻",0xFFAAB7,android.R.drawable.ic_menu_help)
+    }
+    private var page:Page?=null
+    private lateinit var navigate:(Page?)->Unit
+    private val summaries=mutableMapOf<Page,TextView>()
+    private val sectionViews=mutableMapOf<String,View>()
+    private var dashboardY=0
+
+    private var hasAuth=false
+    private fun updateDashboard(){
+        if(page!=null)return
+        val p=prefs(this)
+        fun show(key:Page,value:String,active:Boolean){
+            summaries[key]?.apply{
+                if(text.toString()!=value)text=value
+                setTextColor(if(active)key.tint or Color.BLACK else muted)
+            }
+        }
+        val side=p.getBoolean("side_key_mode",false)
+        val melon=p.getBoolean(MelonController.ENABLED,false)
+        val registered=hasAuth
+        show(Page.VOICE,when{
+            restarting->"재시작 중"
+            side->"측면 버튼 전용"
+            WakeService.running->"실행 중"
+            else->"중지"
+        },side||WakeService.running)
+        show(Page.MUSIC,if(melon)"멜론 제어 켜짐" else "멜론 제어 꺼짐",melon)
+        show(Page.FRAME,if(FrameService.running)"실행 중" else "중지",FrameService.running)
+        show(Page.MOTION,if(MotionService.running)MotionService.status else "감지 중지",MotionService.running)
+        show(Page.HOME,if(registered)"인증 등록됨" else "인증 미등록",registered)
+        val groq=p.getBoolean("voice_groq_enabled",true)
+        show(Page.INFO,if(groq)"질문 켜짐" else "질문 꺼짐",groq)
+    }
+
+    private fun dashboardGrid():LinearLayout{
+        val grid=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL}
+        val width=resources.configuration.screenWidthDp
+        val columns=when{
+            width>=780 && resources.configuration.fontScale<=1.2f->3
+            width>=480->2
+            else->1
+        }
+        for(group in Page.values().toList().chunked(columns)){
+            val row=LinearLayout(this).apply{isBaselineAligned=false}
+            grid.addView(row,LinearLayout.LayoutParams(-1,-2).apply{topMargin=dp(12)})
+            for((index,key) in group.withIndex()){
+                val color=key.tint or Color.BLACK
+                val tile=LinearLayout(this).apply{
+                    orientation=LinearLayout.VERTICAL
+                    background=android.graphics.drawable.RippleDrawable(ColorStateList.valueOf(0x26FFFFFF),rounded(panel,20),null)
+                    setPadding(dp(16),dp(16),dp(16),dp(16))
+                    isFocusable=true
+                    setOnClickListener{navigate(key)}
+                }
+                row.addView(tile,LinearLayout.LayoutParams(0,-1,1f).apply{if(index>0)marginStart=dp(12)})
+                val line=LinearLayout(this).apply{gravity=Gravity.CENTER_VERTICAL}
+                tile.addView(line)
+                line.addView(ImageView(this).apply{
+                    setImageResource(key.icon);setColorFilter(color)
+                    background=rounded(key.tint or 0x1C000000,12)
+                    setPadding(dp(7),dp(7),dp(7),dp(7))
+                },dp(36),dp(36))
+                val summary=TextView(this).apply{
+                    textSize=13f;gravity=Gravity.END
+                    setPadding(dp(6),0,0,0)
+                }
+                summaries[key]=summary
+                line.addView(summary,LinearLayout.LayoutParams(0,-2,1f))
+                tile.addView(TextView(this).apply{
+                    text=key.title;textSize=21f;setTextColor(fg)
+                    setTypeface(Typeface.DEFAULT,Typeface.BOLD)
+                    setPadding(0,dp(12),0,dp(3))
+                })
+                tile.addView(TextView(this).apply{text=key.hint;textSize=14f;setTextColor(muted)})
+            }
+        }
+        return grid
+    }
+
+    @Deprecated("Activity back navigation")
+    override fun onBackPressed(){
+        if(page!=null)navigate(null) else super.onBackPressed()
+    }
+
+    override fun onSaveInstanceState(outState:Bundle){
+        outState.putString("settingsPage",page?.name)
+        sectionViews.forEach{(key,view)->outState.putBoolean("section:"+key,view.visibility==View.VISIBLE)}
+        super.onSaveInstanceState(outState)
+    }
+
     override fun onCreate(b:Bundle?){
         super.onCreate(b)
         val p=prefs(this)
         window.statusBarColor=bg;window.navigationBarColor=bg
-        val scroll=ScrollView(this).apply{setBackgroundColor(bg);isFillViewport=true;clipToPadding=false}
-        val body=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setPadding(dp(18),dp(20),dp(18),dp(28))}
-        val wrapper=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;gravity=Gravity.CENTER_HORIZONTAL;addView(body,LinearLayout.LayoutParams(minOf(resources.displayMetrics.widthPixels,dp(760)),LinearLayout.LayoutParams.WRAP_CONTENT))}
-        scroll.addView(wrapper);setContentView(scroll)
-        var target=body
+        val root=LinearLayout(this).apply{
+            orientation=LinearLayout.VERTICAL;setBackgroundColor(bg);gravity=Gravity.CENTER_HORIZONTAL
+        }
+        val width=minOf(resources.displayMetrics.widthPixels,dp(960))
+        val header=LinearLayout(this).apply{
+            gravity=Gravity.CENTER_VERTICAL;setPadding(dp(18),dp(10),dp(18),dp(6))
+        }
+        root.addView(header,width,-2)
+        val scroll=ScrollView(this).apply{isFillViewport=true}
+        root.addView(scroll,LinearLayout.LayoutParams(width,0,1f))
+        val body=LinearLayout(this).apply{
+            orientation=LinearLayout.VERTICAL;setPadding(dp(18),0,dp(18),dp(28))
+        }
+        scroll.addView(body);setContentView(root)
+        val overview=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL}
+        body.addView(overview)
+        val pages=Page.values().associateWith{
+            LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;visibility=View.GONE;body.addView(this)}
+        }
+        var category=Page.VOICE
+        var target=overview
+
         fun label(s:String,size:Float=15f)=TextView(this).apply{
             text=s;textSize=size;setTextColor(if(size>=18f)fg else muted)
             if(size>=18f)setTypeface(Typeface.DEFAULT,Typeface.BOLD)
             setPadding(0,dp(6),0,dp(6));target.addView(this)
         }
-        fun section(s:String){
-            val block=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setPadding(dp(16),dp(12),dp(16),dp(14));background=rounded(panel)}
-            body.addView(block,LinearLayout.LayoutParams(-1,-2).apply{topMargin=dp(12)})
-            target=block;label(s,20f)
+        fun section(s:String,open:Boolean=false){
+            val block=LinearLayout(this).apply{
+                orientation=LinearLayout.VERTICAL;background=rounded(panel)
+            }
+            pages.getValue(category).addView(block,LinearLayout.LayoutParams(-1,-2).apply{topMargin=dp(10)})
+            val heading=TextView(this).apply{
+                textSize=18f;setTextColor(fg);setTypeface(Typeface.DEFAULT,Typeface.BOLD)
+                setPadding(dp(16),dp(16),dp(16),dp(16));isFocusable=true
+            }
+            block.addView(heading)
+            val content=LinearLayout(this).apply{
+                orientation=LinearLayout.VERTICAL;setPadding(dp(16),0,dp(16),dp(16))
+            }
+            block.addView(content)
+            fun expand(visible:Boolean){
+                content.visibility=if(visible)View.VISIBLE else View.GONE
+                heading.text=(if(visible)"−    " else "+    ")+s
+                heading.contentDescription=s+if(visible)" 접기" else " 펼치기"
+            }
+            expand(b?.getBoolean("section:"+s,open)?:open)
+            heading.setOnClickListener{
+                val visible=content.visibility!=View.VISIBLE
+                expand(visible)
+                if(visible)scroll.post{scroll.smoothScrollTo(0,block.top)}
+            }
+            sectionViews[s]=content
+            target=content
         }
+
         fun styledButton(s:String,primary:Boolean=false,fn:()->Unit)=Button(this).apply{
             text=s;isAllCaps=false;textSize=14f;minHeight=dp(46);minimumHeight=dp(46)
             setTextColor(if(primary)Color.rgb(9,24,38) else fg)
@@ -94,16 +235,20 @@ class DirectVoiceActivity:Activity(){
             row.addView(styledButton("시작 / 재시작",true,restart),LinearLayout.LayoutParams(0,-2,1f).apply{marginStart=dp(5)})
             target.addView(row,LinearLayout.LayoutParams(-1,-2).apply{topMargin=dp(8)})
         }
-        label("Y700  /  ASSIST",12f).setTextColor(accent)
-        label("Slideshow",32f)
-        label("v"+(runCatching{packageManager.getPackageInfo(packageName,0).versionName}.getOrNull()?:"")+"  ·  스마트홈 음성 제어와 디지털 액자")
-        val masterLabel=label("",15f)
+        val back=styledButton("‹  설정",false){navigate(null)}
+        header.addView(back)
+        val title=TextView(this).apply{
+            textSize=24f;setTypeface(Typeface.DEFAULT,Typeface.BOLD);setTextColor(fg)
+        }
+        header.addView(title,LinearLayout.LayoutParams(0,-2,1f))
+        val masterLabel=label("",14f)
+
         fun pauseTitle()=if(MasterPause.paused(this))"전체 일시중지 해제" else "전체 일시중지"
         val master=styledButton(pauseTitle(),true){}
         fun reflectPause(){
             master.text=pauseTitle()
             masterLabel.text=if(MasterPause.paused(this))"일시중지 중 · 개별 설정은 유지됩니다." else
-                "Slideshow 기능과 위치 DB 자동 동기화만 잠시 멈춥니다."
+                "전체 일시중지 시 서비스와 위치 DB 동기화를 멈춥니다."
         }
         master.setOnClickListener {
             val pause=!MasterPause.paused(this)
@@ -113,12 +258,31 @@ class DirectVoiceActivity:Activity(){
             }
             MasterPause.setFromSettings(this,pause)
             reflectPause()
+            updateDashboard()
         }
-        body.addView(master,body.indexOfChild(masterLabel),LinearLayout.LayoutParams(-1,-2))
-        reflectPause()
-        section("음성 호출 · 대기 모드")
+        header.addView(master)
+        val version=packageManager.getPackageInfo(packageName,0).versionName
+        overview.addView(dashboardGrid())
+        navigate={next->
+            if(page==null && next!=null)dashboardY=scroll.scrollY
+            currentFocus?.clearFocus()
+            val ime=getSystemService(Context.INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager
+            ime.hideSoftInputFromWindow(root.windowToken,0)
+            page=next
+            overview.visibility=if(next==null)View.VISIBLE else View.GONE
+            master.visibility=overview.visibility
+            back.visibility=if(next==null)View.GONE else View.VISIBLE
+            title.text=next?.title?:"Y700 Voice"
+            title.setPadding(if(next==null)0 else dp(14),0,0,0)
+            pages.forEach{(key,view)->view.visibility=if(key==next)View.VISIBLE else View.GONE}
+            reflectPause()
+            updateDashboard()
+            scroll.post{scroll.scrollTo(0,if(next==null)dashboardY else 0)}
+        }
+        section("호출과 대기",true)
+
         voiceStatus=label("○  준비",16f)
-        label("기기에서 호출어 감지 → Google 한국어 음성인식 → 명령 처리")
+        label("호출어 감지 후 Google이 한국어 명령을 인식합니다.")
         target.addView(Switch(this).apply{
             text="측면 버튼 호출 전용 (상시 대기 끄기)"
             setTextColor(fg)
@@ -133,7 +297,8 @@ class DirectVoiceActivity:Activity(){
             try{startActivity(Intent(Settings.ACTION_VOICE_INPUT_SETTINGS))}catch(_:Exception){startActivity(Intent(Settings.ACTION_SETTINGS))}
         }
         controls({stopVoice()},{restartVoice()})
-        section("호출어 · 민감도 · 마이크")
+        label("기존 SenseVoice 앱과 HA Companion 호출어 감지는 먼저 중지하세요. 기본 디지털 어시스턴트 지정 시 재부팅 후 서비스 복구를 시도합니다.")
+        section("호출어와 마이크")
         val engines=listOf(WakeTuning.SHERPA,WakeTuning.NABU)
         val engine=Spinner(this).apply{
             adapter=ArrayAdapter(this@DirectVoiceActivity,android.R.layout.simple_spinner_dropdown_item,listOf("Sherpa 한국어 · 직접 입력","기존 오케이 나부"))
@@ -214,7 +379,7 @@ class DirectVoiceActivity:Activity(){
             }
         })
         label("Y700에서 ‘정면 빔포밍 켜기’를 선택하면 화면 정면을 기준으로 두 채널을 합칩니다. ‘모노 잡음 억제’를 선택하면 빔포밍이 꺼집니다. 스테레오 입력을 확인하지 못하면 모노로 자동 복귀합니다.")
-        section("음성 시험 · 기기 제어 없음")
+        section("음성 인식 시험")
         voiceTestStatus=label(WakeService.testStatus,16f)
         voiceTestMeter=ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal).apply{max=100;progress=0;progressTintList=ColorStateList.valueOf(accent)}
         target.addView(voiceTestMeter,LinearLayout.LayoutParams(-1,dp(10)))
@@ -262,7 +427,7 @@ class DirectVoiceActivity:Activity(){
             },"voice-route-test").start()
         }
         label("Slideshow 안내음과 음성 응답은 미디어 음량을 따릅니다. 멜론·유튜브의 출력 장치는 변경하지 않습니다. 지정 경로를 확인하지 못하면 다른 스피커로 음성을 보내지 않습니다. Google 인식 서비스 자체의 시스템 소리는 별도입니다.")
-        section("TTS 음성 설정")
+        section("목소리와 읽기 속도 · TTS")
         label("TTS 엔진")
         val ttsEngines=listOf(VoiceTtsOptions.SUPER,VoiceTtsOptions.GOOGLE)
         target.addView(Spinner(this).apply{
@@ -334,7 +499,8 @@ class DirectVoiceActivity:Activity(){
         button("TTS 무음 합성 시험"){runTtsTrial(false)}
         button("TTS 예시 듣기"){runTtsTrial(true)}
         label("Supertonic 음성팩이 준비되지 않으면 Google 오프라인 음성으로 자동 대체합니다. 설정 변경은 다음 응답부터 반영됩니다. 음성 예시 듣기 외에는 스피커가 재생되지 않습니다.")
-        section("홈 어시스턴트 · 연결 및 권한")
+        category=Page.HOME
+        section("Home Assistant 연결",true)
         button("음성 명령 1회 실행"){launch("send_once")}
         status=label("준비",15f);auth=label("")
         label("HA HTTPS 주소")
@@ -351,6 +517,7 @@ class DirectVoiceActivity:Activity(){
                 }.show()
         }
         button("HA 인증 삭제"){AuthVault.clear(this);toast("인증 삭제됨")}
+        section("팝업과 기기 제어")
         button("음성제어 창 표시 권한 설정"){
             try{startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,Uri.parse("package:"+packageName)))}catch(_:Exception){toast("설정에서 다른 앱 위에 표시 허용")}
         }
@@ -371,7 +538,8 @@ class DirectVoiceActivity:Activity(){
         thresholdGroup.check(1000+p.getInt("name_similarity",80).takeIf{it in thresholds}.let{it?:80})
         thresholdGroup.setOnCheckedChangeListener{_,id->if(id-1000 in thresholds)p.edit().putInt("name_similarity",id-1000).apply()}
         target.addView(thresholdGroup)
-        section("Groq 정보 질문")
+        category=Page.INFO
+        section("Groq 정보 질문",true)
         val groqEnabled=Switch(this).apply{
             text="Groq 정보 질문 사용";setTextColor(fg)
             isChecked=p.getBoolean("voice_groq_enabled",true)
@@ -406,7 +574,8 @@ class DirectVoiceActivity:Activity(){
                     catch(_:Exception){toast("Groq API 키를 삭제하지 못했습니다.")}
                 }.show()
         }
-        section("디지털 액자")
+        category=Page.FRAME
+        section("디지털 액자",true)
         frameStatus=label("○  준비",16f)
         label("화면 켜짐 → Fotoo  ·  음성 호출 → HA")
         controls({stopFrame()},{restartFrame()})
@@ -418,7 +587,7 @@ class DirectVoiceActivity:Activity(){
         label("직접 실행 연동은 기존 ‘Slideshow 촬영 장소’ 접근성이 필요합니다. 액자·음성·카메라 서비스는 별개입니다.")
         target.addView(styledButton("Fotoo 바로 실행",true){openFotoo()},LinearLayout.LayoutParams(-1,-2).apply{topMargin=dp(8)})
         label("두 모드는 독립 실행됩니다. 액자 모드를 중지해도 음성 감지는 유지되며, 음성 감지를 중지해도 액자는 유지됩니다.")
-        section("액자 설정")
+        section("액자 앱과 자동 복귀")
         val launcher=Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
         val installed=packageManager.queryIntentActivities(launcher,0)
             .filter{it.activityInfo.packageName!=packageName}
@@ -456,7 +625,7 @@ class DirectVoiceActivity:Activity(){
             try{startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))}catch(_:Exception){toast("설정에서 사용 정보 접근을 허용하세요.")}
         }
         label("터치 전환 없음. 액자 시작 후 다음 화면 켜짐부터 적용됩니다. 자동 복귀는 사용 정보 접근 허용 및 HA 전면 표시가 필요합니다. 일반 전원 버튼 화면 켜짐도 액자로 전환됩니다.")
-        section("Fotoo 정보 오버레이")
+        section("날씨와 달력 표시")
         fun toggle(key:String,title:String){
             target.addView(Switch(this).apply{
                 text=title;setTextColor(fg);isChecked=p.getBoolean(key,true)
@@ -478,6 +647,7 @@ class DirectVoiceActivity:Activity(){
         transparency(FrameInfoOverlay.WEATHER_TRANSPARENCY,"날씨 바 배경 투명도")
         toggle(FrameInfoOverlay.CALENDAR_KEY,"월간 달력 표시")
         transparency(FrameInfoOverlay.CALENDAR_TRANSPARENCY,"달력 배경 투명도")
+        section("촬영 장소와 위치 DB")
         toggle(FotooDateService.SHOW_KEY,"Fotoo 촬영 장소 표시")
         label("촬영 시각 매칭 범위")
         val matchWindows=FotooLocationDb.MATCH_MINUTES
@@ -510,6 +680,7 @@ class DirectVoiceActivity:Activity(){
         })
         target.addView(styledButton("오프라인 장소 범위 추가",false){ addFotooGeofence() })
         label("새 GPS 사진은 등록된 장소의 반경 내에서만 이름을 붙입니다. 일치하지 않거나 후보가 겹치면 표시하지 않습니다.")
+        section("날씨 데이터")
         target.addView(Switch(this).apply{
             text="Open-Meteo 날씨 사용 (강수확률 포함)";setTextColor(fg)
             isChecked=p.getBoolean("frame_open_meteo",true)
@@ -529,11 +700,12 @@ class DirectVoiceActivity:Activity(){
             p.edit().putString("frame_weather_entity",id).apply();toast("날씨 설정 저장")
         }
         label("Fotoo 전면에서만 표시됩니다. 사용 기록 접근 권한이 없으면 표시하지 않습니다. 날씨는 화면 표시 중 15분마다 갱신하며 화면이 꺼지면 갱신을 중단합니다.")
-        section("카메라 움직임 감지")
+        category=Page.MOTION
+        section("움직임 감지",true)
         motionStatus=label("○  중지",16f)
         controls({stopMotion()},{startMotion()})
         label("카메라 화면은 저장·전송하지 않습니다. 움직임이 감지되면 화면을 켭니다.")
-        section("카메라 감지 설정")
+        section("야간 일정")
         fun motionSwitch(key:String,title:String,default:Boolean){
             target.addView(Switch(this).apply{
                 text=title;setTextColor(fg);isChecked=p.getBoolean(key,default)
@@ -557,6 +729,7 @@ class DirectVoiceActivity:Activity(){
         timeSetting(MotionLogic.END,"감지 재개",MotionLogic.DEFAULT_END)
         label("야간 시작 3초 뒤 그날 한 번 화면을 끕니다. 카메라 감지가 중지되어 있어도 작동합니다. Slideshow 촬영 장소 접근성이 필요하며, 보안 잠금이 있는 경우는 제외합니다.")
         label("자정을 넘는 시간대도 지원합니다. 시작과 종료가 같으면 예약 중지를 적용하지 않습니다. 절전 상태에서는 재개가 지연될 수 있습니다.")
+        section("카메라와 감도")
         motionSwitch(MotionLogic.BACK,"후면 카메라 사용 (OFF: 전면)",false)
         motionSwitch(PersonPresenceLogic.ENABLED,"Google 사람 감지로 화면 유지",PersonPresenceLogic.DEFAULT_ENABLED)
         label("켜짐: 화면이 켜져 있을 때 보이는 사람을 4초마다 확인합니다. 꺼짐: 기존 움직임 감지로 화면을 유지합니다.")
@@ -593,14 +766,15 @@ class DirectVoiceActivity:Activity(){
         }
         choices(MotionLogic.INTERVAL,"분석 간격",listOf(200,300,500,1000,1500,2000),listOf("0.2초","0.3초","0.5초","1초","1.5초","2초"),500)
         choices(MotionLogic.CONFIRM,"연속 감지 횟수 (오인식 방지)",listOf(1,2,3,4,5),listOf("1회","2회","3회","4회","5회"),2)
+        section("화면 유지와 전환 속도")
         choices(MotionLogic.HOLD,"움직임 후 화면 유지",listOf(15,30,60,120,180,300),listOf("15초","30초","60초","2분","3분","5분"),60)
         choices(FadeTiming.KEY,"화면 전환 속도 · 켜짐 / 꺼짐",listOf(300,500,700),
             listOf("빠름 · 0.3초 / 0.5초","중간 · 0.5초 / 0.7초","느림 · 0.7초 / 0.9초"),FadeTiming.DEFAULT)
         label("감도가 높을수록 작은 움직임에 반응합니다. Fotoo가 켜져 있거나 화면이 어두워진 상태에서도 움직임으로 정상 밝기와 유지 시간을 갱신합니다. Fotoo에서 접근성 서비스가 연결되고 보안 잠금이 없으면 유지 시간 끝에 부드럽게 소등합니다. 그 외에는 Android 화면 꺼짐 설정을 따릅니다. 음성 호출 및 HA 이용 중에는 카메라 화면 유지 잠금을 해제합니다.")
-        section("음악 · 멜론 및 유튜브")
+        category=Page.MUSIC
+        section("멜론과 유튜브",true)
         label("유튜브에서 곡명 틀어줘 · Morphe 우선 재생 / 검색 · 유튜브 꺼줘로 이전 화면 복귀")
-        button("웹 검색 보정 API 키 설정"){musicSearchKeyDialog()}
-        label("키가 없어도 멜론 자체 검색과 일부 표기 보정은 작동합니다. 등록하면 멜론 곡을 찾지 못할 때만 곡명·가수 검색어를 카카오(다음)에 보냅니다.")
+
         target.addView(Switch(this).apply{
             text="멜론 음성 제어";setTextColor(fg);isChecked=p.getBoolean(MelonController.ENABLED,false)
             setOnCheckedChangeListener{_,on->p.edit().putBoolean(MelonController.ENABLED,on).apply()}
@@ -612,6 +786,8 @@ class DirectVoiceActivity:Activity(){
         button("알림 접근 권한 허용 · 멜론 미디어 세션"){
             try{startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))}catch(_:Exception){toast("알림 접근 설정을 열 수 없습니다.")}
         }
+        toggle(MelonController.DUCK,"음성 인식 및 응답 중 음악 일시정지")
+        section("곡 정보와 가사")
         toggle(MelonController.OVERLAY,"재생 중 우측 상단 앨범 · 곡명 · 가수 표시")
         transparency(MelonController.TRANSPARENCY,"음악 · 외부 가사 공통 배경 투명도")
         toggle(LyricLogic.SHOW,"재생 중 LRC 가사 표시")
@@ -646,9 +822,14 @@ class DirectVoiceActivity:Activity(){
             catch(_:Exception){toast("멜론 앱을 먼저 설치하세요.")}
         }
         label("자동 모드에서는 Fotoo 위에 싱크 가사를 5줄로 표시합니다. 가사를 찾지 못하거나 조회에 실패하면 멜론을 열지 않고 사진과 음악 정보를 유지합니다. 이미 켜 둔 멜론 플로팅 가사는 그대로 표시됩니다.")
-        toggle(MelonController.DUCK,"음성 인식 및 응답 중 음악 일시정지")
+
         label("멜론 앱 설치 및 로그인 후 사용하세요. 가사 보여 줘 / 가사 꺼 명령은 LRC 가사 표시를 제어합니다. 멜론 자체 플로팅은 멜론 앱 설정을 사용합니다.")
-        label("기존 SenseVoice 앱과 HA Companion 호출어 감지는 먼저 중지하세요. 기본 디지털 어시스턴트 지정 시 재부팅 후 서비스 복구를 시도합니다.")
+        section("곡 검색 보정")
+        button("웹 검색 보정 API 키 설정"){musicSearchKeyDialog()}
+        label("키가 없어도 멜론 자체 검색과 일부 표기 보정은 작동합니다. 등록하면 멜론 곡을 찾지 못할 때만 곡명·가수 검색어를 카카오(다음)에 보냅니다.")
+        target=overview
+        label("Slideshow   ·   v$version",13f)
+        navigate(Page.values().firstOrNull{it.name==b?.getString("settingsPage")})
     }
     private val restartTask=Runnable{
         restarting=false
