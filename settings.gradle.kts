@@ -4,3 +4,5 @@ rootProject.name = "Y700GoogleVoice"
 include(":app")
 
 include(":haonly")
+
+include(":manager")

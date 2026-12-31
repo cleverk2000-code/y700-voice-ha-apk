@@ -37,13 +37,13 @@ internal class BoxBridge(private val c:Context) {
     init { watchdog.scheduleWithFixedDelay({ runCatching { maintain() } },0,1,TimeUnit.SECONDS) }
     @Synchronized private fun disconnected(ws:WebSocket) {
         if(socket!==ws || closed) return
-        socket=null
+        socket=null;connected=false
         retryAt=android.os.SystemClock.elapsedRealtime()+retrySeconds*1000L
         retrySeconds=(retrySeconds*2).coerceAtMost(15)
         pool.execute { speech?.close();speech=null;detector?.reset() }
     }
     @Synchronized private fun opened(ws:WebSocket) {
-        if(closed || socket!==ws) ws.cancel() else retrySeconds=1
+        if(closed || socket!==ws) ws.cancel() else {connected=true;retrySeconds=1}
     }
     @Synchronized
     private fun maintain() {
@@ -53,7 +53,7 @@ internal class BoxBridge(private val c:Context) {
             config=url+token
             retryAt=0L;retrySeconds=1
             socket?.cancel()
-            socket=null
+            socket=null;connected=false
         }
         if(closed || socket!=null || !url.startsWith("wss://") || token.length<32) return
         if(android.os.SystemClock.elapsedRealtime()<retryAt) return
@@ -146,13 +146,15 @@ internal class BoxBridge(private val c:Context) {
         closed=true
         watchdog.shutdownNow()
         socket?.cancel()
-        socket=null
+        socket=null;connected=false
         lyrics.close()
         http.dispatcher.cancelAll()
         pool.execute { speech?.close(); detector?.close(); voice?.close(); player?.close() }
         pool.shutdown()
     }
     companion object {
+        @Volatile var connected=false
+            private set
         // Only use an exact, enabled Android route. A DLNA-only controller may not
         // publish one; in that case do not silently play on the local speaker.
         fun selectSpeaker(c:Context,box:Boolean):Boolean {

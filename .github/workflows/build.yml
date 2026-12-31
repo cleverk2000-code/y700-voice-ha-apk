@@ -1,7 +1,7 @@
 name: Build Y700 and HA Voice APKs
 on:
   push:
-    branches: [main, feature/ariya-185c-box]
+    branches: [main, feature/ariya-185c-box, feature/y700-manager]
   workflow_dispatch:
     inputs:
       publish:
@@ -148,7 +148,7 @@ jobs:
           gradle --no-daemon :app:testReleaseUnitTest --tests local.y700.sensevoice.FotooCountryTest --tests local.y700.sensevoice.FotooLocationDbTest
       - name: Build APK with retry for transient Gradle failures
         run: |
-          gradle --no-daemon :app:assembleRelease :haonly:assembleRelease || gradle --no-daemon :app:assembleRelease :haonly:assembleRelease
+          gradle --no-daemon :app:assembleRelease :haonly:assembleRelease :manager:assembleRelease || gradle --no-daemon :app:assembleRelease :haonly:assembleRelease :manager:assembleRelease
       - name: Verify bundled local wake models and APK size budget
         run: |
           python - <<'PY'
@@ -178,6 +178,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p unsigned
+          cp manager/build/outputs/apk/release/manager-release-unsigned.apk unsigned/manager.apk
           cp app/build/outputs/apk/release/app-release-unsigned.apk unsigned/slideshow.apk
           unzip -Z1 unsigned/slideshow.apk > "$RUNNER_TEMP/slideshow-entries"
           grep -Fxq lib/arm64-v8a/liby700voiceafe.so "$RUNNER_TEMP/slideshow-entries"
@@ -268,6 +269,8 @@ jobs:
           ! grep -Ei 'permission.*(CAMERA|USAGE_STATS|SYSTEM_ALERT_WINDOW)' "$RUNNER_TEMP/ha-badging"
           ! grep -E '^assets/|^lib/' "$RUNNER_TEMP/ha-entries"
           printf '%s\n' "$phone_version" > "$RUNNER_TEMP/phone-version"
+          manager_version=$(version_for unsigned/manager.apk local.y700.manager)
+          sign_apk unsigned/manager.apk "out/Y700-Manager-$manager_version.apk"
           full_version=$(version_for unsigned/slideshow.apk local.y700.googlevoice)
           sign_apk unsigned/slideshow.apk "out/Y700-GoogleVoice-$full_version.apk"
           printf '%s\n' "$full_version" > "$RUNNER_TEMP/full-version"
@@ -291,7 +294,7 @@ jobs:
           fi
           full_version=$(cat "$RUNNER_TEMP/full-version")
           if ! gh release view "google-v$full_version" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release create "google-v$full_version" out/Y700-GoogleVoice-*.apk out/HA-Voice-*.apk out/SHA256SUMS out/SIGNING-CERT-SHA256 --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Y700 Voice $full_version" --notes "Y700 Slideshow and HA Voice; existing signing identity verified."
+            gh release create "google-v$full_version" out/Y700-GoogleVoice-*.apk out/Y700-Manager-*.apk out/HA-Voice-*.apk out/SHA256SUMS out/SIGNING-CERT-SHA256 --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Y700 Voice $full_version" --notes "Y700 Slideshow and HA Voice; existing signing identity verified."
           fi
       - name: Remove temporary signing material
         if: always()
