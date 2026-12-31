@@ -4,8 +4,6 @@ import android.content.Context
 import android.media.MediaRouter
 import android.media.session.MediaController
 import okhttp3.*
-import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.RequestBody.Companion.toRequestBody
 import okio.ByteString
 import okio.ByteString.Companion.toByteString
 import org.json.JSONObject
@@ -28,6 +26,8 @@ internal class BoxBridge(private val c:Context) {
     @Volatile private var socket:WebSocket?=null
     @Volatile private var closed=false
     private var config=""
+    private val lyrics=BoxLyrics(c){socket}
+    private var speech:BoxSpeech?=null
     private var cooldown=0L
 
     init { pool.scheduleWithFixedDelay({ runCatching { maintain() } },0,5,TimeUnit.SECONDS) }
@@ -65,13 +65,21 @@ internal class BoxBridge(private val c:Context) {
                                 }
                             }
                             1 -> {
+                                speech?.close();speech=null
                                 detector?.reset()
                                 say(ws,"네, 무엇을 도와드릴까요?")
                             }
+                            3 -> {
+                                val mic=speech ?: BoxSpeech(c){ words ->
+                                    ws.send(JSONObject().put("partial",words).toString())
+                                }.also{speech=it}
+                                mic.feed(data)
+                            }
+                            4 -> {speech?.close();speech=null}
                             2 -> {
-                                val answer=runCatching { ask(ws,data.copyOfRange(1,data.size)) }
+                                val answer=runCatching { ask(ws) }
                                     .getOrDefault("잘 듣지 못했어요. 한 번 더 말해 줄래요?")
-                                if(socket===ws) say(ws,answer)
+                                if(socket===ws){ws.send(JSONObject().put("answer",answer).toString());say(ws,answer)}
                             }
                         }
                     }.onFailure { ws.send("error") }
@@ -88,20 +96,12 @@ internal class BoxBridge(private val c:Context) {
             check(ws.send(file.readBytes().toByteString()))
         } finally { file.delete() }
     }
-    private fun ask(ws:WebSocket,wav:ByteArray):String {
-        if(!settings.getBoolean("voice_groq_enabled",true)) return "태블릿에서 일반 질문을 켜 주세요."
-        val key=GroqKeyVault.get(c) ?: return "태블릿에 그록 키를 등록해 주세요."
-        val form=MultipartBody.Builder().setType(MultipartBody.FORM)
-            .addFormDataPart("model","whisper-large-v3-turbo")
-            .addFormDataPart("language","ko")
-            .addFormDataPart("file","question.wav",wav.toRequestBody("audio/wav".toMediaType())).build()
-        val request=Request.Builder().url("https://api.groq.com/openai/v1/audio/transcriptions")
-            .header("Authorization","Bearer "+key).post(form).build()
-        val text=http.newCall(request).execute().use {
-            check(it.isSuccessful)
-            JSONObject(checkNotNull(it.body).string()).getString("text").trim().take(300)
-        }
+    private fun ask(ws:WebSocket):String {
+        val mic=checkNotNull(speech)
+        speech=null
+        val text=mic.finish()
         check(text.isNotBlank() && ws===socket)
+        ws.send(JSONObject().put("question",text).toString())
         val music=MusicRouter.parse(text)
         if(music!=null) {
             if(!MelonController.enabled(c)) return "태블릿에서 멜론을 켜 주세요."
@@ -119,6 +119,7 @@ internal class BoxBridge(private val c:Context) {
             val result=if(hit!=null) m.playBoxMatch(hit,alive) else m.execute(music,alive=alive)
             return result.text.ifBlank { if(result.ok) "알겠어요." else "재생하지 못했어요." }
         }
+        if(!settings.getBoolean("voice_groq_enabled",true)) return "태블릿에서 일반 질문을 켜 주세요."
         val q=InfoQuestionRouter.parse(text){false} ?: InfoQuestion(InfoKind.GENERAL)
         return info.answer(q,text,{_,_->},{socket===ws}).text
     }
@@ -126,8 +127,9 @@ internal class BoxBridge(private val c:Context) {
         closed=true
         socket?.cancel()
         socket=null
+        lyrics.close()
         http.dispatcher.cancelAll()
-        pool.execute { detector?.close(); voice?.close(); player?.close() }
+        pool.execute { speech?.close(); detector?.close(); voice?.close(); player?.close() }
         pool.shutdown()
     }
     companion object {

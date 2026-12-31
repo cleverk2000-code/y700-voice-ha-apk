@@ -556,7 +556,7 @@ class DirectVoiceActivity:Activity(){
             }
             fields.addView(address);fields.addView(secret)
             AlertDialog.Builder(this).setTitle("Waveshare 1.85C BOX")
-                .setMessage("듣기를 켜면 집 안에서 마이크 소리가 HA를 거쳐 태블릿으로 전달됩니다. 호출 뒤 질문 음성은 Groq로 전송됩니다.")
+                .setMessage("듣기를 켜면 집 안에서 마이크 소리가 HA를 거쳐 태블릿으로 전달됩니다. 호출 뒤 질문은 Google 음성인식으로 처리하며 일반 질문 텍스트는 Groq로 전송됩니다. Android 13 이상이 필요합니다.")
                 .setView(fields).setPositiveButton("연결"){_,_->
                     val url=address.text.toString().trim()
                     val key=secret.text.toString().trim()
