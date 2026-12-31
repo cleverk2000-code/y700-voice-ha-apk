@@ -61,6 +61,11 @@ internal class WakeLead(private val capacity:Int=10){
     fun clear(){frames.forEach{it.fill(0)};cursor=0;count=0}
 }
 
+/** The gate selects the cue, never whether to discard captured command audio. */
+internal class WakeSeed(val frames:List<ShortArray>,val readyCue:Boolean){
+    fun clear()=frames.forEach{it.fill(0)}
+}
+
 /** 20 ms frames. Reject one residual phoneme and require speech after the wake tail.
  * If hesitant or quiet, do not speculate: fall back to the normal ready chime. */
 internal class WakeSuffixGate {
@@ -72,6 +77,14 @@ internal class WakeSuffixGate {
         consecutive=if(voiced)consecutive+1 else 0
         if(voiced&&index>=7)late++
         return index>=9&&late>=3&&consecutive>=3
+    }
+    fun handoff(frames:List<ShortArray>,speech:Boolean):WakeSeed{
+        // Without sustained speech, skip the wake pre-roll (often just "야").
+        // Preserve every frame AFTER detection, including subthreshold speech.
+        if(speech)return WakeSeed(frames,false)
+        val first=(frames.size-index).coerceAtLeast(0)
+        for(i in 0 until first)frames[i].fill(0)
+        return WakeSeed(frames.drop(first),true)
     }
     companion object{const val MAX_FRAMES=18}
 }

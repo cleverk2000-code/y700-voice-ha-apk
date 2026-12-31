@@ -103,6 +103,7 @@ class WakeInteractionTest {
         p.observe("멜론에서 소연의",100)
         p.observe(text,300)
         assertNull(p.recover(emptyList(),false,301,FinalRecoveryMode.COMMAND))
+        p.observe(text,301)
         assertNull(p.recover(emptyList(),true,301,FinalRecoveryMode.NONE))
         assertEquals(text,p.recover(listOf(""),true,301,FinalRecoveryMode.COMMAND)?.text)
         assertTrue(FinalRecoveryPolicy.directMedia(text))
@@ -123,9 +124,11 @@ class WakeInteractionTest {
         val p=FinalPartialHistory()
         p.observe("안방 창문 열어 줘",100)
         assertFalse(FinalRecoveryPolicy.directMedia("안방 창문 열어 줘"))
+        assertNull(p.recover(emptyList(),true,150,FinalRecoveryMode.COMMAND))
+        p.observe("안방 창문 열어 줘",140)
         val recovered=p.recover(emptyList(),true,150,FinalRecoveryMode.COMMAND)
         assertEquals("안방 창문 열어 줘",recovered?.text)
-        assertFalse(recovered!!.stable)
+        assertTrue(recovered!!.stable)
         assertTrue(FinalRecoveryPolicy.affirmative("네 실행해"))
         assertFalse(FinalRecoveryPolicy.affirmative("아니요"))
         assertNull(p.recover(emptyList(),true,150,FinalRecoveryMode.REPLY))
@@ -133,16 +136,20 @@ class WakeInteractionTest {
     @Test fun boundedReplyOnlyAcceptsExactAnswer(){
         val p=FinalPartialHistory()
         p.observe("네",100)
+        assertNull(p.recover(emptyList(),true,110,FinalRecoveryMode.REPLY))
+        p.observe("네",150)
         assertEquals("네",p.recover(emptyList(),true,200,FinalRecoveryMode.REPLY)?.text)
         p.observe("네 거실 불 켜줘",300)
         assertNull(p.recover(emptyList(),true,400,FinalRecoveryMode.REPLY))
         p.observe("2번",500)
+        p.observe("2번",550)
         assertEquals("2번",p.recover(emptyList(),true,600,FinalRecoveryMode.REPLY)?.text)
     }
     @Test fun completedRecoveryRoutesUnprefixedMusicThroughExistingParser(){
         val utterance="소연의 퇴사할게요 틀어 줘"
         val p=FinalPartialHistory()
         p.observe(utterance,100)
+        p.observe(utterance,110)
         val recovered=p.recover(emptyList(),true,120,FinalRecoveryMode.COMMAND)
         assertEquals(utterance,recovered?.text)
         val normal=MusicRouter.parse(utterance)
@@ -154,14 +161,50 @@ class WakeInteractionTest {
         val p=FinalPartialHistory()
         val light="거실 불 켜줘"
         p.observe(light,100)
+        p.observe(light,110)
         val recovered=p.recover(emptyList(),true,120,FinalRecoveryMode.COMMAND)
         assertEquals(light,recovered?.text)
         assertEquals(AreaControl.parse(light),AreaControl.parse(recovered!!.text))
         assertNotNull(AreaControl.parse(recovered.text))
         val question="지금 몇 시야"
         p.observe(question,200)
+        p.observe(question,210)
         assertEquals(question,p.recover(emptyList(),true,220,FinalRecoveryMode.COMMAND)?.text)
-        assertNull(p.recover(emptyList(),false,220,FinalRecoveryMode.COMMAND))
+        assertEquals(question,p.recover(emptyList(),false,220,FinalRecoveryMode.COMMAND)?.text)
         assertNull(p.recover(emptyList(),true,220,FinalRecoveryMode.NONE))
+    }
+
+    @Test fun singleOrChangedPartialCannotActEvenAfterWaiting(){
+        val p=FinalPartialHistory()
+        val mode=FinalRecoveryMode.COMMAND
+        p.observe("거실 불 켜줘",100)
+        assertNull(p.recover(emptyList(),true,1200,mode))
+        p.observe("거실 불 켜줘",1800)
+        assertNull(p.recover(emptyList(),true,1850,mode))
+        p.observe("거실 불 켜줘",1900)
+        assertEquals("거실 불 켜줘",p.recover(listOf(" "),false,2000,mode)?.text)
+        assertNull(p.recover(listOf("취소"),true,2000,mode))
+        assertNull(p.recover(emptyList(),false,3500,mode))
+        p.observe("거실 불 꺼줘",3600)
+        assertNull(p.recover(emptyList(),true,4000,mode))
+    }
+    @Test fun weakSuffixKeepsEveryPostWakeFrameWithCue(){
+        val gate=WakeSuffixGate()
+        val frames=List(10+WakeSuffixGate.MAX_FRAMES){i->shortArrayOf((i+1).toShort())}
+        repeat(WakeSuffixGate.MAX_FRAMES){assertFalse(gate.push(it==12||it==14))}
+        val seed=gate.handoff(frames,false)
+        assertTrue(seed.readyCue)
+        assertEquals((11..28).toList(),seed.frames.map{it[0].toInt()})
+        assertTrue(frames.take(10).all{it[0].toInt()==0})
+        seed.clear()
+        assertTrue(frames.all{it[0].toInt()==0})
+    }
+    @Test fun confirmedSuffixKeepsWarmLeadWithoutCue(){
+        val frames=List(19){shortArrayOf(1)}
+        val gate=WakeSuffixGate()
+        repeat(8){assertFalse(gate.push(true))}
+        val seed=gate.handoff(frames,gate.push(true))
+        assertFalse(seed.readyCue)
+        assertSame(frames,seed.frames)
     }
 }

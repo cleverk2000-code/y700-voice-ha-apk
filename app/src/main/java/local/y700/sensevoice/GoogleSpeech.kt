@@ -122,8 +122,8 @@ internal class GoogleSpeech(private val context:Context,private val window:Voice
         val input=if(external)start?.mic?:runCatching{StereoInput.open(context)}.getOrNull()?:throw PcmUnavailable() else null
         fun closeMic(){if(start!=null)start.close() else input?.close()}
         val pipe=if(external)runCatching{CommandPcm()}.getOrNull()?:run{closeMic();throw PcmUnavailable()} else null
-        val quietMode=start!=null||follow!=null
-        val route=if(follow!=null)"follow" else if(start!=null)"continuous" else if(external)"ready_pcm" else "ready_platform"
+        val quietMode=(start!=null&&!start.readyCue)||follow!=null
+        val route=if(follow!=null)"follow" else if(start?.readyCue==true)"buffered_ready" else if(start!=null)"continuous" else if(external)"ready_pcm" else "ready_platform"
         fun transformed(line:String):String?=when{
             follow!=null->follow(line)
             start!=null->WakeTranscript.command(line,start.phrase,start.knownPrefixes)
@@ -185,8 +185,12 @@ internal class GoogleSpeech(private val context:Context,private val window:Voice
                             " providerEnded="+s.providerEnded+" localEndpoint="+s.localEndpoint+
                             " recovered="+lastRecovered+" stable="+lastRecoveryStable)
                         val text=choices.firstOrNull()?:recovered?.text
-                        if(text.isNullOrBlank())finish(s,error="인식된 문장이 없습니다.",
-                            noSpeech=if(quietMode)!s.commandPartialSeen else !s.heard) else finish(s,text=text)
+                        if(text.isNullOrBlank()){
+                            // Never act on a single partial. Retry through the existing
+                            // bounded flow, with a fresh cue after a seamless miss.
+                            finish(s,error="음성을 인식하지 못했습니다.",
+                                noSpeech=if(quietMode)!s.commandPartialSeen||raw.all{it.isNullOrBlank()} else !s.heard)
+                        }else finish(s,text=text)
                     }
                     override fun onPartialResults(results:Bundle?){
                         if(!s.finished.get())results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
@@ -238,7 +242,7 @@ internal class GoogleSpeech(private val context:Context,private val window:Voice
                                 front.advance()
                                 check(!front.spatialDegraded)
                                 // Do not forward the ready chime to the recognizer.
-                                if(!s.live && (s.readyCue.get()||now-started<1200)){
+                                if(!s.live && (s.readyCue.get()||(start==null&&now-started<1200))){
                                     front.output.fill(0)
                                 }else if(level.apply(front.output,manual,front.speechProb,front.snrTenths)){
                                     voiced++

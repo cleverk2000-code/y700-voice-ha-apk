@@ -15,33 +15,31 @@ internal object FinalRecognition {
 internal enum class FinalRecoveryMode{NONE,COMMAND,REPLY}
 internal data class FinalRecovered(val text:String,val stable:Boolean)
 
-/** Recovery is called ONLY from onResults after a real provider end-of-speech,
- * never from a timer, onError or onPartialResults. A complete local PCM
- * silence endpoint may provide the same endpoint evidence as the provider. Preserve just the latest
- * hypothesis in memory; never fall back when a real final choice exists. */
+/** Only an empty onResults callback can recover an utterance. Some providers
+ * omit onEndOfSpeech. Two consecutive identical, recent hypotheses are required
+ * even with an endpoint. Time passing by itself is never corroboration. */
 internal class FinalPartialHistory{
     private var text:String?=null
     private var observedAt=0L
-    private var changedAt=0L
     private var consecutive=0
     fun observe(value:String?,now:Long){
         val next=value?.trim()?.takeIf{it.isNotBlank()&&it!=WakeTranscript.FOLLOW_READY}
         if(next==null){text=null;consecutive=0;return}
-        if(text!=null&&NameMatcher.norm(text!!)==NameMatcher.norm(next))consecutive++
-        else {changedAt=now;consecutive=1}
+        if(text==next && now-observedAt in 0L..1500L)consecutive++
+        else consecutive=1
         text=next;observedAt=now
     }
     fun recover(raw:List<String?>,speechEnded:Boolean,now:Long,mode:FinalRecoveryMode):FinalRecovered?{
-        if(mode==FinalRecoveryMode.NONE||!speechEnded||raw.any{!it.isNullOrBlank()})return null
+        if(mode==FinalRecoveryMode.NONE||raw.any{!it.isNullOrBlank()})return null
         val candidate=text?:return null
-        if(now-observedAt !in 0L..7000L||candidate.length>180)return null
-        val stable=consecutive>=2||now-changedAt>=180L
+        val freshness=if(speechEnded)2500L else 1500L
+        if(consecutive<2||now-observedAt !in 0L..freshness||candidate.length>180)return null
         val allowed=when(mode){
             FinalRecoveryMode.COMMAND->FinalRecoveryPolicy.complete(candidate)
             FinalRecoveryMode.REPLY->FinalRecoveryPolicy.reply(candidate)
             else->false
         }
-        return if(allowed)FinalRecovered(candidate,stable)else null
+        return if(allowed)FinalRecovered(candidate,true)else null
     }
 }
 
@@ -67,8 +65,7 @@ internal object FinalRecoveryPolicy{
         if(VoiceRetry.cancelled(text)||directMedia(text))return true
         if(n.length<4)return false
         // A bare service, room, artist/title fragment, number, or dangling particle
-        // is never an action. Uncertain but completed non-media commands are
-        // presented to the user for confirmation before any service dispatch.
+        // is never an action. Recovered text still uses normal command routing.
         return AreaControl.parse(text)!=null||verb.containsMatchIn(n)||question.containsMatchIn(n)||text.trim().endsWith("?")
     }
     fun affirmative(text:String)=compact(text) in setOf("네","예","응","맞아","맞아요","실행해","실행해줘","네실행해","예실행해","응실행해","맞아실행해")

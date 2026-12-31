@@ -14,7 +14,8 @@ internal class WakePcmStart(
     private val release:()->Unit,
     val phrase:String,
     val seed:List<ShortArray>,
-    val knownPrefixes:List<String> = emptyList()
+    val knownPrefixes:List<String> = emptyList(),
+    val readyCue:Boolean=false
 ):AutoCloseable {
     private val closed=AtomicBoolean()
     fun read(){check(!closed.get());mic.read(front.input)}

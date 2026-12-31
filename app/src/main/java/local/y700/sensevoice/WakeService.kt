@@ -315,7 +315,7 @@ class WakeService:Service(){
                         }
                     }else{
                         val captured=opening.also{opening=null}
-                        var seamless=captured!=null
+                        var seamless=captured!=null&&!captured.readyCue
                         val spoken=try{initialListen(retries,test,captured)}
                         catch(e:NoSpeechVoice){
                             if(captured==null)throw e
@@ -854,11 +854,11 @@ class WakeService:Service(){
                                     // Hand ownership of the existing native capture to the first command;
                                     // no close/rebind gap and only one microphone consumer.
                                     stereo=null
-                                    val start=WakePcmStart(input,front,level,{input.close()},phrase,seed,roomPrefixes())
+                                    val start=WakePcmStart(input,front,level,{input.close()},phrase,seed.frames,roomPrefixes(),seed.readyCue)
                                     dispatchConfirmedWake(detector,phrase,start,true)
                                     return false
                                 }
-                                seed?.forEach{it.fill(0)}
+                                seed?.clear()
                             }
                             return true
                         }
@@ -872,7 +872,7 @@ class WakeService:Service(){
         }
     }
     private fun captureSuffix(input:StereoInput,front:WakeFrontEnd,level:FarFieldGain,manual:Float,
-        ambient:WakeAmbient,lead:WakeLead,active:()->Boolean):List<ShortArray>?{
+        ambient:WakeAmbient,lead:WakeLead,active:()->Boolean):WakeSeed?{
         val seed=lead.take().toMutableList()
         val gate=WakeSuffixGate()
         var keep=false
@@ -886,11 +886,10 @@ class WakeService:Service(){
                 val voiced=level.apply(front.output,manual,front.speechProb,front.snrTenths)
                 seed.add(front.output.copyOf())
                 if(gate.push(ambient.vad(voiced,rms,front.speechProb,front.snrTenths))){
-                    keep=true
-                    return seed
+                    return gate.handoff(seed,true).also{keep=true}
                 }
             }
-            return null
+            return gate.handoff(seed,false).also{keep=true}
         }finally{if(!keep)seed.forEach{it.fill(0)}}
     }
     private fun dispatchConfirmedWake(detector:LocalWakeDetector,phrase:String,start:WakePcmStart?=null,beam:Boolean=false){
@@ -1288,7 +1287,7 @@ class WakeService:Service(){
                         runCatching{captureSuffix(capture,afe,gain,wake.manual,ambient,lead){alive.get()&&state.get()==1}}.getOrNull()
                         else null
                     val handoff=if(seed==null)null else WakePcmStart(capture,afe,gain,
-                        {try{capture.close()}finally{afe.close()}},wake.phrase,seed,roomPrefixes())
+                        {try{capture.close()}finally{afe.close()}},wake.phrase,seed.frames,roomPrefixes(),seed.readyCue)
                     if(handoff!=null){input=null;front=null}
                     if(alive.get()&&state.get()==1&&spokenInterrupt.compareAndSet(null,WakeInterrupt(handoff))){
                         voiceWindow.stage("호출어 다시 감지")
