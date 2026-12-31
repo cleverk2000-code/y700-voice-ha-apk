@@ -23,6 +23,7 @@ class DirectVoiceActivity:Activity(){
     private lateinit var origin:EditText
     private lateinit var auth:TextView
     private lateinit var frameStatus:TextView
+    private lateinit var micStatus:TextView
     private lateinit var voiceStatus:TextView
     private lateinit var motionStatus:TextView
     private val bg=Color.rgb(12,19,30)
@@ -51,6 +52,7 @@ class DirectVoiceActivity:Activity(){
         frameStatus.text=if(FrameService.running)"●  "+FrameService.status else "○  "+FrameService.status
         frameStatus.setTextColor(stateColor(FrameService.running))
         voiceStatus.text=if(restarting)"◌  재시작 중" else if(WakeService.running)"●  "+WakeService.status else "○  "+WakeService.status
+        micStatus.text=if(WakeService.running)WakeService.micStatus else "음성 대기 중지됨"
         voiceStatus.setTextColor(stateColor(WakeService.running))
         motionStatus.text=(if(MotionService.running)"●  " else "○  ")+MotionService.status+
             (if(MotionService.running&&MotionService.status=="움직임 감지 중")" · 변화량 "+MotionService.scorePercent+"%" else "")+
@@ -298,6 +300,36 @@ class DirectVoiceActivity:Activity(){
         }
         controls({stopVoice()},{restartVoice()})
         label("기존 SenseVoice 앱과 HA Companion 호출어 감지는 먼저 중지하세요. 기본 디지털 어시스턴트 지정 시 재부팅 후 서비스 복구를 시도합니다.")
+        section("마이크 수음 방식")
+        val afeProfiles=WakeFrontEndProfile.options(Build.MODEL)
+        val saved=WakeFrontEndProfile.preference(p.getString(WakeFrontEndProfile.KEY,null),Build.MODEL)
+        val modes=RadioGroup(this).apply{orientation=RadioGroup.VERTICAL}
+        val choicesById=afeProfiles.associateBy { profile->
+            val option=RadioButton(this).apply{
+                id=View.generateViewId()
+                text=profile.label
+                textSize=16f
+                setTextColor(fg)
+                minimumHeight=dp(48)
+                buttonTintList=ColorStateList.valueOf(accent)
+            }
+            modes.addView(option,RadioGroup.LayoutParams(-1,-2))
+            if(profile==saved)modes.check(option.id)
+            option.id
+        }
+        target.addView(modes)
+        val savedMode=label("저장됨 · "+saved.label)
+        micStatus=label("",15f).apply{setTextColor(accent)}
+        target.addView(styledButton("적용",true){
+            val pick=choicesById[modes.checkedRadioButtonId]?:return@styledButton
+            p.edit().putString(WakeFrontEndProfile.KEY,pick.id).apply()
+            savedMode.text="저장됨 · "+pick.label
+            WakeService.reloadTuning()
+            toast(if(p.getString(WakeTuning.MODE,WakeTuning.SHERPA)==WakeTuning.NABU)"저장 완료 · Sherpa 사용 시 반영됩니다."
+                else if(WakeService.running)"마이크 설정을 적용합니다." else "저장 완료 · 다음 음성 대기부터 적용됩니다.")
+        },LinearLayout.LayoutParams(-1,-2))
+        label("Sherpa 호출어 감지에 적용됩니다. 두 채널을 쓸 수 없을 때는 모노로 대기하며 자동으로 재시도합니다.")
+
         section("호출어와 마이크")
         val engines=listOf(WakeTuning.SHERPA,WakeTuning.NABU)
         val engine=Spinner(this).apply{
@@ -362,24 +394,8 @@ class DirectVoiceActivity:Activity(){
         tune(WakeTuning.SENSITIVITY,"호출어 민감도",0,100,50,"%")
         tune(WakeTuning.GAIN,"호출어 마이크 게인",-6,12,0," dB")
         label("민감도가 높으면 더 쉽게 반응하지만 오감지가 늘 수 있습니다. 게인은 호출어 감지에만 적용됩니다. Google 명령 인식의 마이크 입력은 Google이 관리합니다.")
-        label("호출어 전처리 · Sherpa 전용")
-        val afeProfiles=WakeFrontEndProfile.options(Build.MODEL)
-        target.addView(Spinner(this).apply{
-            adapter=ArrayAdapter(this@DirectVoiceActivity,android.R.layout.simple_spinner_dropdown_item,afeProfiles.map{it.label})
-            setSelection(afeProfiles.indexOf(WakeFrontEndProfile.preference(p.getString(WakeFrontEndProfile.KEY,null),Build.MODEL)))
-            onItemSelectedListener=object:android.widget.AdapterView.OnItemSelectedListener{
-                override fun onItemSelected(parent:android.widget.AdapterView<*>?,view:View?,position:Int,id:Long){
-                    val selected=afeProfiles.getOrNull(position)?:return
-                    if(WakeFrontEndProfile.preference(p.getString(WakeFrontEndProfile.KEY,null),Build.MODEL)!=selected){
-                        p.edit().putString(WakeFrontEndProfile.KEY,selected.id).apply()
-                        WakeService.reloadTuning()
-                    }
-                }
-                override fun onNothingSelected(parent:android.widget.AdapterView<*>?){}
-            }
-        })
-        label("Y700에서 ‘정면 빔포밍 켜기’를 선택하면 화면 정면을 기준으로 두 채널을 합칩니다. ‘모노 잡음 억제’를 선택하면 빔포밍이 꺼집니다. 스테레오 입력을 확인하지 못하면 모노로 자동 복귀합니다.")
         section("음성 인식 시험")
+        label("시험용 입력은 위에서 적용한 수음 방식을 변경하지 않습니다.")
         voiceTestStatus=label(WakeService.testStatus,16f)
         voiceTestMeter=ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal).apply{max=100;progress=0;progressTintList=ColorStateList.valueOf(accent)}
         target.addView(voiceTestMeter,LinearLayout.LayoutParams(-1,dp(10)))

@@ -2,19 +2,20 @@ package local.y700.sensevoice
 
 /** Android AFE analysis only; no audio output, persistence, AGC or echo reference. */
 internal enum class WakeFrontEndProfile(val id:String,val label:String,val channels:Int,val suppression:Int){
-    LEGACY("legacy","기존 입력",1,0),
+    LEGACY("legacy","기본 모노",1,0),
     VERIFIED("verified","채널 검증 · 소음 억제 끔",2,0),
-    MONO_NS("mono_ns","모노 잡음 억제 · 빔포밍 끔",1,-15),
+    MONO_NS("mono_ns","모노 + 소음 제거",1,-15),
     STEREO_NS("stereo_ns","스테레오 채널 검증 + 잡음 억제 · 선택",2,-15),
-    BEAMFORM("beamform","정면 빔포밍 켜기 · 48kHz 내장 마이크",2,-15);
+    BEAMFORM("beamform","스테레오 빔포밍 + 소음 제거",2,-15);
     val captureRate get()=if(this==BEAMFORM)WakeBeamformer.CAPTURE_RATE else 16_000
     companion object{
         const val KEY="wake_frontend_profile"
         fun recover(profile:WakeFrontEndProfile)=if(profile==STEREO_NS||profile==BEAMFORM)MONO_NS else LEGACY
-        val production=listOf(MONO_NS,LEGACY,STEREO_NS,BEAMFORM)
+        val production=listOf(LEGACY,MONO_NS,BEAMFORM)
         fun options(model:String)=if(model.equals("TB320FC",ignoreCase=true))production else production.filterNot{it==BEAMFORM}
         fun preference(id:String?,model:String)=
-            if(id==null&&model.equals("TB320FC",ignoreCase=true))MONO_NS
+            if(id==STEREO_NS.id&&model.equals("TB320FC",ignoreCase=true))BEAMFORM
+            else if(id==null&&model.equals("TB320FC",ignoreCase=true))MONO_NS
             else options(model).firstOrNull{it.id==id}?:LEGACY
     }
 }
@@ -123,4 +124,24 @@ internal class WakeFrontEnd(val profile:WakeFrontEndProfile):AutoCloseable{
         try{WakeFrontEndNative.destroy(h)}
         finally{input.fill(0);output.fill(0);beamOutput?.fill(0);beam?.close();info.fill(0);verify.reset()}
     }
+}
+
+/** Temporary failures must never overwrite the saved microphone selection. */
+internal class WakeRecovery {
+    private var next=Long.MAX_VALUE
+    private var interval=60_000L
+    var reason:String=""
+        private set
+    fun clear(){
+        reason=""
+        next=Long.MAX_VALUE
+        interval=60_000L
+    }
+    fun failed(now:Long,issue:WakeRouteIssue){
+        reason=issue.label
+        next=now+interval
+        interval=(interval*2).coerceAtMost(300_000L)
+    }
+    fun due(now:Long)=now>=next
+    fun retry(){next=Long.MAX_VALUE}
 }

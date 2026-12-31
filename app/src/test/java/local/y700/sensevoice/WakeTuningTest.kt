@@ -125,13 +125,31 @@ class WakeTuningTest {
         assertEquals(WakeFrontEndProfile.LEGACY,WakeFrontEndProfile.preference("unknown","TB320FC"))
         assertEquals(WakeFrontEndProfile.LEGACY,WakeFrontEndProfile.preference("verified","TB320FC"))
         assertEquals(WakeFrontEndProfile.MONO_NS,WakeFrontEndProfile.preference("mono_ns","TB320FC"))
-        assertEquals(WakeFrontEndProfile.STEREO_NS,WakeFrontEndProfile.preference("stereo_ns","TB320FC"))
+        assertEquals(WakeFrontEndProfile.BEAMFORM,WakeFrontEndProfile.preference("stereo_ns","TB320FC"))
+        assertEquals(listOf("legacy","mono_ns","beamform"),WakeFrontEndProfile.options("TB320FC").map{it.id})
+        for(mode in WakeFrontEndProfile.production) assertEquals(mode,WakeFrontEndProfile.preference(mode.id,"TB320FC"))
+        assertFalse(WakeFrontEndProfile.BEAMFORM in WakeFrontEndProfile.options("other tablet"))
         for(p in WakeFrontEndProfile.entries){
             val route=WakeMicTrialRoute.forFrontEnd(p)
             assertEquals(p.channels,route.channels)
             assertEquals(1,route.reportChannels)
             assertEquals(p,route.frontEnd)
         }
+    }
+
+    @Test fun fallbackIsTemporaryAndBacksOff(){
+        val r=WakeRecovery()
+        r.failed(100,WakeRouteIssue.DEVICE_CHANNELS)
+        assertFalse(r.due(60_099))
+        assertTrue(r.due(60_100))
+        r.retry()
+        assertFalse(r.due(60_100))
+        r.failed(60_100,WakeRouteIssue.READ_FAILURE)
+        assertFalse(r.due(180_099))
+        assertTrue(r.due(180_100))
+        r.clear()
+        assertFalse(r.due(900_000))
+        assertEquals("",r.reason)
     }
 
     @Test fun stereoFailurePreferablyKeepsVerifiedNoiseSuppression() {
