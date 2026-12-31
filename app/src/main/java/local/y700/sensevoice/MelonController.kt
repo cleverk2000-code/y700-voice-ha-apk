@@ -99,6 +99,7 @@ internal class MelonController(private val c:Context){
     }
     private fun identity(s:MediaController)=s.metadata?.getString(MediaMetadata.METADATA_KEY_MEDIA_ID)?:s.metadata?.description?.title?.toString()
     fun yieldToVideo(){
+        releaseDuck()
         suppressResume=true
         MelonThemeQueue.clear()
         val s=session(c)
@@ -486,6 +487,9 @@ internal class MelonController(private val c:Context){
     }
     fun execute(command:MusicCommand,searchBudget:Long=15000,playBudget:Long=6500,alternateQueries:List<String> = emptyList(),choose:((List<String>)->Int?)?=null,alive:()->Boolean):MusicReply{
         val a=command.action
+        // End a transient duck before an explicit stop/pause so a subsequent focus gain
+        // cannot undo that particular user-requested playback action.
+        if(a==MusicAction.STOP||a==MusicAction.PAUSE)releaseDuck()
         if(a==MusicAction.FRAME)return MusicReply("사진 액자로 돌아갑니다.",true,"frame")
         if(a==MusicAction.LYRICS_OFF){
             prefs(c).edit().putBoolean(LyricLogic.SHOW,false).apply()

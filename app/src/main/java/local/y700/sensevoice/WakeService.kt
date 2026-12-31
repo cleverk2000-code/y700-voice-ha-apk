@@ -68,6 +68,12 @@ class WakeService:Service(){
     private data class WakeInterrupt(val start:WakePcmStart?)
     @Volatile private var replyWake:ReplyWake?=null
     private val spokenInterrupt=AtomicReference<WakeInterrupt?>(null)
+    private val replyCapture=AtomicReference<Thread?>(null)
+    private fun replyCaptureIdle():Boolean{
+        val deadline=SystemClock.elapsedRealtime()+1050L
+        while(alive.get()&&replyCapture.get()!=null&&SystemClock.elapsedRealtime()<deadline)Thread.sleep(20)
+        return alive.get()&&replyCapture.get()==null
+    }
     private fun feature(key:String)=prefs(this).getBoolean(key,true)
     private fun aliveReply()=alive.get()&&spokenInterrupt.get()==null
     private fun roomPrefixes()=cachedAreas.flatMap{listOf(it.name)+it.aliases}.map{it.trim()}.filter{it.isNotEmpty()}.distinct().take(80)
@@ -238,6 +244,7 @@ class WakeService:Service(){
         }finally{synchronized(open){open.set(false)};pending?.cancel(false)}
     }
     private fun listen(retries:Int,start:WakePcmStart?=null,partial:((String)->Unit)?=null):String{
+        if(!replyCaptureIdle())throw SilentCancelVoice()
         check(alive.get()){"취소됨"}
         screenWake.begin()
         val text=try{google.recognize(VoiceRetry.silenceTimeout(retries),partial,start){alive.get()}.trim()}catch(e:NoSpeechVoice){
@@ -293,6 +300,7 @@ class WakeService:Service(){
                     val t=SystemClock.elapsedRealtime()
                     val follow=nextFollow.also{nextFollow=null}
                     val text=if(follow!=null){
+                        if(!replyCaptureIdle())return
                         val targets=runCatching{future?.get(2,TimeUnit.SECONDS)}.getOrNull()?:return
                         screenWake.begin()
                         val w=prefs(this)
@@ -938,6 +946,8 @@ class WakeService:Service(){
             var frontEndProfile=WakeFrontEndProfile.LEGACY
             var liveFrontEndProfile=WakeFrontEndProfile.LEGACY
             while(alive.get()){
+                // A timed-out reply reader must release its capture before even a fallback mic opens.
+                if(replyCapture.get()!=null){Thread.sleep(25);continue}
                 if(speechTestRequest.getAndSet(false)){transcriptionTest();detector?.reset()}
                 val openedTrial=micTrial.get()
                 if(openedTrial!=null&&!openedTrial.inTime(SystemClock.elapsedRealtime())){
@@ -1284,10 +1294,17 @@ class WakeService:Service(){
                     return@Thread
                 }
             }catch(_:Exception){}catch(_:LinkageError){}
-            finally{lead.clear();runCatching{input?.close()};runCatching{front?.close()}}
+            finally{
+                lead.clear();runCatching{input?.close()};runCatching{front?.close()}
+                replyCapture.compareAndSet(Thread.currentThread(),null)
+            }
         },"reply-wake-only")
         worker.isDaemon=true
-        worker.start()
+        if(!replyCapture.compareAndSet(null,worker))return cues.speak(pcm,volume){aliveReply()}
+        try{worker.start()}catch(_:Exception){
+            replyCapture.compareAndSet(worker,null)
+            return cues.speak(pcm,volume){aliveReply()}
+        }
         val played:Boolean
         try{played=cues.speak(pcm,volume){aliveReply()&&state.get()==0}}
         finally{
@@ -1330,6 +1347,7 @@ class WakeService:Service(){
         box?.close();box=null
         alive.set(false);running=false;request?.cancel();catalog.cancel()
         spokenInterrupt.getAndSet(null)?.start?.close()
+        replyCapture.get()?.interrupt()
         if(::google.isInitialized)google.cancel()
         MelonThemeQueue.clear()
         if(::melon.isInitialized)melon.close()

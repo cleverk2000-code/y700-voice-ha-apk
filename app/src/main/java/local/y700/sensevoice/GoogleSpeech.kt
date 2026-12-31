@@ -221,7 +221,7 @@ internal class GoogleSpeech(private val context:Context,private val window:Voice
                                     logged=true
                                 }
                                 if(now-started>=15000 || (voiced>=6 && s.heard && now-lastVoice>1400) ||
-                                    (!s.heard&&voiced<6&&now-started>6500))break
+                                    (!s.heard&&voiced<6&&now-started>(if(start!=null)1600L else 6500L)))break
                             }
                     }finally{if(start==null)front.close()}
                 }catch(t:Throwable){
