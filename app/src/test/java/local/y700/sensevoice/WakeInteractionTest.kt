@@ -139,4 +139,29 @@ class WakeInteractionTest {
         p.observe("2번",500)
         assertEquals("2번",p.recover(emptyList(),true,600,FinalRecoveryMode.REPLY)?.text)
     }
+    @Test fun completedRecoveryRoutesUnprefixedMusicThroughExistingParser(){
+        val utterance="소연의 퇴사할게요 틀어 줘"
+        val p=FinalPartialHistory()
+        p.observe(utterance,100)
+        val recovered=p.recover(emptyList(),true,120,FinalRecoveryMode.COMMAND)
+        assertEquals(utterance,recovered?.text)
+        val normal=MusicRouter.parse(utterance)
+        assertNotNull(normal)
+        assertEquals(MusicAction.SEARCH,normal!!.action)
+        assertEquals(normal,MusicRouter.parse(recovered!!.text))
+    }
+    @Test fun completeRecoveredHomeAndQuestionStaySameAsNormalFinal(){
+        val p=FinalPartialHistory()
+        val light="거실 불 켜줘"
+        p.observe(light,100)
+        val recovered=p.recover(emptyList(),true,120,FinalRecoveryMode.COMMAND)
+        assertEquals(light,recovered?.text)
+        assertEquals(AreaControl.parse(light),AreaControl.parse(recovered!!.text))
+        assertNotNull(AreaControl.parse(recovered.text))
+        val question="지금 몇 시야"
+        p.observe(question,200)
+        assertEquals(question,p.recover(emptyList(),true,220,FinalRecoveryMode.COMMAND)?.text)
+        assertNull(p.recover(emptyList(),false,220,FinalRecoveryMode.COMMAND))
+        assertNull(p.recover(emptyList(),true,220,FinalRecoveryMode.NONE))
+    }
 }

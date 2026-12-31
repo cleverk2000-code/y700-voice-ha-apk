@@ -328,33 +328,9 @@ class WakeService:Service(){
                         spoken
                     }
                     voiceWindow.recognized(text,SystemClock.elapsedRealtime()-t,test)
-                    // Empty provider final: the completed prior hypothesis is
-                    // not equivalent to an authoritative final transcript.
-                    // Only explicit complete media, read-only questions and
-                    // stable exact room-light commands may proceed automatically.
-                    // Every other recovered command requires a fresh positive reply.
-                    if(google.lastRecovered&&!test){
-                        val names=cachedAreas.flatMap{listOf(it.name)+it.aliases}
-                        val light=AreaControl.parse(text)
-                        val exactLight=google.lastRecoveryStable&&light!=null&&
-                            cachedAreas.filter{AreaControl.exact(light.area,it)}.distinctBy{it.id}.size==1
-                        val videoRoute=YouTubeRouter.parse(text)
-                        val musicRoute=if(MelonController.enabled(this))MusicRouter.parse(text,names)else null
-                        val media=(videoRoute!=null||musicRoute!=null)&&FinalRecoveryPolicy.directMedia(text)
-                        val question=videoRoute==null&&musicRoute==null&&google.lastRecoveryStable&&
-                            prefs(this).getBoolean("voice_groq_enabled",true)&&GroqKeyVault.configured(this)&&
-                            InfoQuestionRouter.parse(text){MusicRouter.areaPrefix(it,names)}!=null
-                        if(!media&&!exactLight&&!question){
-                            val prompt="‘"+text+"’로 인식했어요. 실행할까요? 네 또는 취소라고 말씀해 주세요."
-                            voiceWindow.answer(prompt)
-                            speak(prompt)
-                            val confirmation=listen(maxOf(1,retries),recovery=FinalRecoveryMode.REPLY)
-                            if(!FinalRecoveryPolicy.affirmative(confirmation)){
-                                voiceWindow.answer("실행하지 않았습니다.");return
-                            }
-                            voiceWindow.recognized(text,SystemClock.elapsedRealtime()-t,test)
-                        }
-                    }
+                    // A completed recovered final is delivered through the same
+                    // command pipeline as the provider's ordinary final. Existing
+                    // target and music disambiguation below remain authoritative.
                     val video=YouTubeRouter.parse(text)
                     if(video!=null){
                         if(test){voiceWindow.answer("유튜브 명령 시험 성공 · 실제 실행 없음");speak("유튜브 명령 인식에 성공했습니다.");return}
