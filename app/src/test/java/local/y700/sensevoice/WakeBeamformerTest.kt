@@ -72,6 +72,29 @@ class WakeBeamformerTest {
         beam.close()
     }
 
+    @Test fun onlyTheMeasuredPackedIndexedClientExceptionIsAccepted(){
+        assertTrue(WakeStereoFormat.clientOkay(true,2,3,Int.MIN_VALUE or 3,0))
+        assertTrue(WakeStereoFormat.clientOkay(false,2,2,12,0))
+        assertFalse(WakeStereoFormat.clientOkay(false,2,3,Int.MIN_VALUE or 3,0))
+        assertFalse(WakeStereoFormat.clientOkay(true,1,3,Int.MIN_VALUE or 3,0))
+        assertFalse(WakeStereoFormat.clientOkay(true,2,1,16,0))
+        assertFalse(WakeStereoFormat.clientOkay(true,2,3,28,0))
+        assertFalse(WakeStereoFormat.clientOkay(true,2,3,Int.MIN_VALUE or 7,0))
+    }
+    @Test fun differentPcmEvidenceRejectsSilenceAndScalarCopies(){
+        val beam=WakeBeamformer();val input=ShortArray(1920);val output=ShortArray(320)
+        repeat(16){beam.process(input,output)}
+        assertFalse(beam.pairEvidence)
+        for(i in 0 until 960){
+            val wave=(((i*31)%127)-63).toShort()
+            input[2*i]=wave;input[2*i+1]=(wave*2+5).toShort()
+        }
+        repeat(16){beam.process(input,output)};assertFalse(beam.pairEvidence)
+        for(i in 0 until 960)input[2*i+1]=(((i*17)%93)-45).toShort()
+        repeat(12){beam.process(input,output)};assertTrue(beam.pairEvidence)
+        beam.close();assertFalse(beam.pairEvidence)
+    }
+
     @Test fun profileIsExplicitWithVerifiedMonoAsRecovery(){
         assertEquals(WakeFrontEndProfile.BEAMFORM,WakeFrontEndProfile.preference("beamform","TB320FC"))
         assertEquals(WakeFrontEndProfile.LEGACY,WakeFrontEndProfile.preference("beamform","unverified"))

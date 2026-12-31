@@ -36,6 +36,9 @@ internal class WakeBeamformer {
     private val diffR=IntArray(CAPTURE_FRAMES)
     private var spatialGain=1.0
     private var degenerateFrames=0
+    private var contrastFrames=0
+    /** Evidence of two non-collinear PCM signals, not a physical mic mapping or a directional SNR test. */
+    val pairEvidence get()=contrastFrames>=12
     var lag=0
         private set
     var attenuation=1.0
@@ -47,6 +50,7 @@ internal class WakeBeamformer {
         var peakL=0
         var peakR=0
         var identical=0
+        var sumL=0L;var sumR=0L;var ll=0L;var rr=0L;var lr=0L
         var previousL=input[0].toInt()
         var previousR=input[1].toInt()
         for(i in 0 until CAPTURE_FRAMES){
@@ -57,12 +61,25 @@ internal class WakeBeamformer {
             previousL=l;previousR=r
             peakL=maxOf(peakL,abs(l));peakR=maxOf(peakR,abs(r))
             if(l==r)identical++
+            sumL+=l;sumR+=r;ll+=l.toLong()*l;rr+=r.toLong()*r;lr+=l.toLong()*r
             mixed[HISTORY+i]=(l+r)*0.5
         }
         val active=maxOf(peakL,peakR)>=64
         val invalid=active&&(identical==CAPTURE_FRAMES||minOf(peakL,peakR)==0)
         degenerateFrames=if(invalid)(degenerateFrames+1).coerceAtMost(125) else 0
 
+        if(!pairEvidence){
+            val n=CAPTURE_FRAMES.toDouble()
+            val vl=(ll/n-(sumL/n)*(sumL/n)).coerceAtLeast(0.0)
+            val vr=(rr/n-(sumR/n)*(sumR/n)).coerceAtLeast(0.0)
+            val cross=lr/n-(sumL/n)*(sumR/n)
+            val small=minOf(vl,vr)
+            if(small>=16.0){
+                val residual=small*(1.0-(cross*cross/(vl*vr)).coerceIn(0.0,1.0))
+                // Reject silence, scalar copies, and differences at the quantization floor.
+                if(residual>maxOf(9.0,small*0.01))contrastFrames++
+            }
+        }
         var desired=1.0
         lag=0
         if(active&&!invalid){
@@ -112,6 +129,6 @@ internal class WakeBeamformer {
     }
     fun close(){
         mixed.fill(0.0);diffL.fill(0);diffR.fill(0)
-        spatialGain=1.0;attenuation=1.0;lag=0;degenerateFrames=0
+        spatialGain=1.0;attenuation=1.0;lag=0;degenerateFrames=0;contrastFrames=0
     }
 }

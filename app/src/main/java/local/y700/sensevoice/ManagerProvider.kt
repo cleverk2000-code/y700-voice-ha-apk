@@ -59,6 +59,7 @@ class ManagerProvider : ContentProvider() {
                 putString("micSaved",p.getString(WakeFrontEndProfile.KEY,"default"))
                 putString("micPath",WakeService.micPath)
                 putInt("micFrames",WakeService.micFrames)
+                putBoolean("micPairDifferent",WakeService.micPairEvidence)
                 putString("micStatus",WakeService.micStatus)
                 putBoolean("motion",MotionService.running)
                 putBoolean("frame",FrameService.running)

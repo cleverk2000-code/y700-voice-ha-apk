@@ -20,6 +20,19 @@ internal enum class WakeFrontEndProfile(val id:String,val label:String,val chann
     }
 }
 
+/** Some TB320FC builds expose native INDEX(0,1) as a Java position mask:
+ * 0x80000003 has three set bits, but bit 31 is the representation tag.
+ * Only the exact measured quirk is allowed on an explicitly indexed two-channel
+ * recorder. Device-side count/rate, source, input and session still must match. */
+internal object WakeStereoFormat {
+    fun clientOkay(indexed:Boolean, recorderChannels:Int, cfgChannels:Int,
+        cfgMask:Int, cfgIndex:Int):Boolean {
+        if(recorderChannels!=2)return false
+        if(cfgChannels==2)return true
+        return indexed&&cfgChannels==3&&cfgMask==(Int.MIN_VALUE or 3)&&cfgIndex==0
+    }
+}
+
 internal enum class WakeRouteIssue(val label:String){
     PLATFORM("지원하지 않는 Android 버전"),
     BUFFER_FORMAT("요청한 마이크 형식을 지원하지 않습니다."),
@@ -103,6 +116,7 @@ internal class WakeFrontEnd(val profile:WakeFrontEndProfile):AutoCloseable{
     private val info=IntArray(4)
     private val verify=WakeChannelVerifier(if(beam!=null)1 else profile.channels)
     val spatialDegraded get()=beam?.degraded==true
+    val pairEvidence get()=beam?.pairEvidence==true
     val channel get()=info[0]
     val speechProb get()=info[1]
     val snrTenths get()=info[2]
