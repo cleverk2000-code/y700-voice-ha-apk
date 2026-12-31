@@ -21,10 +21,6 @@
             <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
         </activity>
         <activity android:name=".DirectVoiceActivity" android:exported="true" android:excludeFromRecents="true" android:launchMode="singleTop">
-            <intent-filter>
-                <action android:name="android.intent.action.ASSIST"/>
-                <category android:name="android.intent.category.DEFAULT"/>
-            </intent-filter>
         </activity>
         <activity android:name=".SideKeyVoiceActivity" android:exported="false" android:excludeFromRecents="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" android:launchMode="singleTop" android:taskAffinity="local.y700.googlevoice.sidekey"/>
         <activity android:name=".ScreenWakeActivity" android:exported="false" android:excludeFromRecents="true" android:taskAffinity="local.y700.googlevoice.screenwake" android:theme="@android:style/Theme.Translucent.NoTitleBar" android:launchMode="singleTop" android:noHistory="true"/>
@@ -58,15 +54,6 @@
         </receiver>
         <service android:name=".WakeService" android:exported="false" android:foregroundServiceType="microphone"/>
         <service android:name=".WakeCaptureProbeService" android:process=":capture" android:exported="false"/>
-        <service android:name=".LocalAssistantService" android:exported="true" android:permission="android.permission.BIND_VOICE_INTERACTION">
-            <meta-data android:name="android.voice_interaction" android:resource="@xml/local_assistant"/>
-            <intent-filter><action android:name="android.service.voice.VoiceInteractionService"/></intent-filter>
-        </service>
-        <service android:name=".LocalAssistantSessionService" android:exported="true" android:permission="android.permission.BIND_VOICE_INTERACTION"/>
-        <service android:name=".LocalRecognitionService" android:exported="true" android:permission="android.permission.BIND_VOICE_INTERACTION">
-            <intent-filter><action android:name="android.speech.RecognitionService"/><category android:name="android.intent.category.DEFAULT"/></intent-filter>
-            <meta-data android:name="android.speech" android:resource="@xml/local_recognition"/>
-        </service>
         <provider android:name=".ManagerProvider" android:authorities="local.y700.googlevoice.manager"
             android:exported="true" android:permission="local.y700.googlevoice.MANAGE"/>
     </application>
