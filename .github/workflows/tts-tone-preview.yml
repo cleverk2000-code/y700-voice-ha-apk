@@ -43,7 +43,8 @@ jobs:
           s=p.read_text()
           assert 'applicationId = "org.robbiemed.kotts"' in s
           s=s.replace('applicationId = "org.robbiemed.kotts"','applicationId = "local.y700.tts.preview"')
-          s=s.replace('versionName = "0.1.1"','versionName = "1.0.0"')
+          s=s.replace('versionName = "0.1.1"','versionName = "1.0.1"')
+          s=s.replace('versionCode = 2','versionCode = 3')
           s=s.replace('include(*abiCodes.keys.toTypedArray())','include("arm64-v8a")').replace('isUniversalApk = true','isUniversalApk = false')
           p.write_text(s)
           PY
@@ -96,16 +97,16 @@ jobs:
           test "$actual" = "$EXPECT"
           test -x "$ANDROID_HOME/build-tools/35.0.0/apksigner" || sdkmanager "build-tools;35.0.0"
           mkdir -p out
-          "$ANDROID_HOME/build-tools/35.0.0/apksigner" sign --ks "$RUNNER_TEMP/y700-preview-sign.p12" --ks-key-alias y700 --ks-pass env:Y700_SIGNING_PASSWORD --key-pass env:Y700_SIGNING_PASSWORD --out out/Y700-TTS-Preview-1.0.0.apk unsigned/preview.apk
-          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs out/Y700-TTS-Preview-1.0.0.apk | grep -q "$EXPECT"
-          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging out/Y700-TTS-Preview-1.0.0.apk | grep "^package: name='local.y700.tts.preview'"
-          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump permissions out/Y700-TTS-Preview-1.0.0.apk > out/PERMISSIONS.txt
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" sign --ks "$RUNNER_TEMP/y700-preview-sign.p12" --ks-key-alias y700 --ks-pass env:Y700_SIGNING_PASSWORD --key-pass env:Y700_SIGNING_PASSWORD --out out/Y700-TTS-Preview-1.0.1.apk unsigned/preview.apk
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs out/Y700-TTS-Preview-1.0.1.apk | grep -q "$EXPECT"
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging out/Y700-TTS-Preview-1.0.1.apk | grep "^package: name='local.y700.tts.preview'"
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump permissions out/Y700-TTS-Preview-1.0.1.apk > out/PERMISSIONS.txt
           ! grep -Eq 'RECORD_AUDIO|BIND_ACCESSIBILITY_SERVICE|SYSTEM_ALERT_WINDOW|CAMERA' out/PERMISSIONS.txt
-          cd out && sha256sum Y700-TTS-Preview-1.0.0.apk > SHA256SUMS
+          cd out && sha256sum Y700-TTS-Preview-1.0.1.apk > SHA256SUMS
       - name: Publish separate preview release (not latest Y700 production)
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
           set -euo pipefail
-          gh release create tts-preview-v1.0.0 out/Y700-TTS-Preview-1.0.0.apk out/SHA256SUMS out/PERMISSIONS.txt --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Y700 TTS Voice Preview 1.0.0" --notes "Standalone ARM64 voice comparison. Same Ko TTS v0.1.1 compact model as Y700 2.7.62, F1/96% reference, offline Google English, first-run 190 MB model download. MIT engine source: https://github.com/robbie-med/ko_tts/tree/v0.1.1 . No production APK changes." --latest=false
+          gh release create tts-preview-v1.0.1 out/Y700-TTS-Preview-1.0.1.apk out/SHA256SUMS out/PERMISSIONS.txt --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Y700 TTS Voice Preview 1.0.1" --notes "Standalone ARM64 voice comparison. Same Ko TTS v0.1.1 compact model as Y700 2.7.62, F1/96% reference, independent 85–125% playback pitch, F1/F4 comparison presets, offline Google English, first-run 190 MB model download. MIT engine source: https://github.com/robbie-med/ko_tts/tree/v0.1.1 . No production APK changes." --latest=false

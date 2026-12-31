@@ -13,3 +13,6 @@ registration. Audio is deleted from the app cache after listening. First setup
 requires downloading the compact model (~190 MB), named and SHA-verified by Ko TTS.
 Model use is subject to the original Supertonic 3 OpenRAIL-M terms.
 Original MIT license is retained in the APK assets and linked from the release.
+
+## Preview 1.0.1
+Independent pitch (85–125%) uses Android PlaybackParams with playback speed held at 1.0, leaving the selected synthesis speech rate unchanged. The original F1/96%/100% reference, F1/100%/110% bright natural preset and F4/100%/105% brighter comparison preset are included. Settings copy includes speed and pitch. Existing installed model and preferences survive the upgrade; no Y700 production changes.

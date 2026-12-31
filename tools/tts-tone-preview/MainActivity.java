@@ -8,6 +8,7 @@ import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.media.AudioAttributes;
 import android.media.MediaPlayer;
+import android.media.PlaybackParams;
 import android.os.*;
 import android.speech.tts.TextToSpeech;
 import android.speech.tts.UtteranceProgressListener;
@@ -34,10 +35,10 @@ public class MainActivity extends Activity {
     private final ExecutorService worker=Executors.newSingleThreadExecutor();
     private SharedPreferences prefs;
     private LinearLayout body, section;
-    private TextView modelInfo,status,rateLabel,settingsLabel;
+    private TextView modelInfo,status,rateLabel,pitchLabel,settingsLabel;
     private Button download,play,stop;
     private EditText input;
-    private int mode=0,voiceIndex=0,rate=96;
+    private int mode=0,voiceIndex=0,rate=96,pitch=100;
     private volatile int generation=0;
     private volatile boolean destroyed=false;
     private boolean busy=false,verifying=false;
@@ -57,6 +58,7 @@ public class MainActivity extends Activity {
         mode=Math.max(0,Math.min(2,prefs.getInt("mode",0)));
         voiceIndex=Math.max(0,Math.min(9,prefs.getInt("voice",0)));
         rate=Math.max(75,Math.min(125,prefs.getInt("rate",96)));
+        pitch=Math.max(85,Math.min(125,prefs.getInt("pitch",100)));
         ScrollView sc=new ScrollView(this);sc.setFillViewport(true);sc.setBackgroundColor(BG);setContentView(sc);
         body=new LinearLayout(this);body.setOrientation(LinearLayout.VERTICAL);body.setPadding(dp(18),dp(18),dp(18),dp(28));sc.addView(body);
         title(body,"Y700 목소리 테스트",26);
@@ -79,11 +81,23 @@ public class MainActivity extends Activity {
             public void onProgressChanged(SeekBar v,int p,boolean fromUser){rate=p+75;rateLabel.setText("읽기 속도 · "+rate+"%");save();}
             public void onStartTrackingTouch(SeekBar v){}public void onStopTrackingTouch(SeekBar v){}
         });
-        button(section,"현재 Y700 값(F1 / 96%)으로 초기화",()->{prefs.edit().putInt("mode",0).putInt("voice",0).putInt("rate",96).apply();recreate();},false);
+        pitchLabel=text(section,"음높이(피치) · "+pitch+"%",16,FG);
+        SeekBar pb=new SeekBar(this);pb.setMax(40);pb.setProgress(pitch-85);pb.setProgressTintList(ColorStateList.valueOf(ACCENT));section.addView(pb);
+        pb.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
+            public void onProgressChanged(SeekBar v,int p,boolean fromUser){
+                pitch=p+85;pitchLabel.setText("음높이(피치) · "+pitch+"%");save();
+                if(fromUser&&player!=null)try{if(player.isPlaying())applyPitch(player,pitch);}catch(Exception e){status.setText("피치 변경을 지원하지 않는 출력 장치입니다.");}
+            }
+            public void onStartTrackingTouch(SeekBar v){} public void onStopTrackingTouch(SeekBar v){}
+        });
+        text(section,"피치는 발화 속도를 바꾸지 않고 음높이만 조절합니다. 100%가 원래 음색입니다.",12,MUTED);
+        button(section,"추천 · F1 자연스러운 밝은 톤 (100 / 110%)",()->{prefs.edit().putInt("mode",0).putInt("voice",0).putInt("rate",100).putInt("pitch",110).apply();recreate();},false);
+        button(section,"비교 · F4 더 밝은 톤 (100 / 105%)",()->{prefs.edit().putInt("mode",0).putInt("voice",3).putInt("rate",100).putInt("pitch",105).apply();recreate();},false);
+        button(section,"현재 Y700 값(F1 / 96% / 100%)으로 초기화",()->{prefs.edit().putInt("mode",0).putInt("voice",0).putInt("rate",96).putInt("pitch",100).apply();recreate();},false);
         settingsLabel=text(section,"",15,ACCENT);save();
         button(section,"선택한 설정값 복사",()->{
             String engine=mode==1?"google":"supertonic";
-            String v="Y700 TTS: "+engine+" / "+VOICES[voiceIndex]+" / "+rate+"%"+(mode==2?" (Supertonic 영어는 비교용)":"");
+            String v="Y700 TTS: "+engine+" / "+VOICES[voiceIndex]+" / 속도 "+rate+"% / 피치 "+pitch+"%"+(mode==2?" (Supertonic 영어는 비교용)":"");
             ((ClipboardManager)getSystemService(CLIPBOARD_SERVICE)).setPrimaryClip(ClipData.newPlainText("Y700 TTS",v));
             Toast.makeText(this,"설정값을 복사했습니다.",Toast.LENGTH_SHORT).show();
         },false);
@@ -125,7 +139,7 @@ public class MainActivity extends Activity {
             public void onNothingSelected(AdapterView<?> a){}
         });
     }
-    private void save(){if(prefs==null)return;prefs.edit().putInt("mode",mode).putInt("voice",voiceIndex).putInt("rate",rate).apply();if(settingsLabel!=null)settingsLabel.setText((mode==1?"Google TTS":"Supertonic 3")+" · "+VOICES[voiceIndex]+" · "+rate+"%");}
+    private void save(){if(prefs==null)return;prefs.edit().putInt("mode",mode).putInt("voice",voiceIndex).putInt("rate",rate).putInt("pitch",pitch).apply();if(settingsLabel!=null)settingsLabel.setText((mode==1?"Google TTS":"Supertonic 3")+" · "+VOICES[voiceIndex]+" · 속도 "+rate+"% · 피치 "+pitch+"%");}
     private void refreshModel(){
         try {
             String installed=ModelManager.installed(this);ModelManager.Progress p=ModelManager.progress(this);
@@ -202,7 +216,7 @@ public class MainActivity extends Activity {
     private void speak(){
         if(busy){Toast.makeText(this,"합성 중입니다. 중지를 누른 뒤 다시 시도하세요.",Toast.LENGTH_SHORT).show();return;}
         String text=input.getText().toString().trim();if(text.isEmpty()||text.length()>500){status.setText("1~500자 문장을 입력하세요.");return;}
-        prefs.edit().putString("sample",text).apply();cancelPlayback();int gen=++generation,md=mode,sp=rate;String vc=VOICES[voiceIndex];
+        prefs.edit().putString("sample",text).apply();cancelPlayback();int gen=++generation,md=mode,sp=rate,pch=pitch;String vc=VOICES[voiceIndex];
         busy=true;play.setEnabled(false);status.setText("음성 합성 중…");
         worker.execute(()->{
             File out=null;
@@ -223,19 +237,23 @@ public class MainActivity extends Activity {
                 out=File.createTempFile("tone-preview-",".wav",getCacheDir());
                 try(FileOutputStream f=new FileOutputStream(out)){f.write(single!=null?wave(single):joint.finish());}
                 File ready=out;out=null;
-                String used=String.join(" / ",labels)+" · "+sp+"%";
-                ui.post(()->{if(destroyed||gen!=generation){ready.delete();busy=false;if(!destroyed)play.setEnabled(true);return;}busy=false;play.setEnabled(true);status.setText(used);playWave(ready);});
+                String used=String.join(" / ",labels)+" · 속도 "+sp+"% · 피치 "+pch+"%";
+                ui.post(()->{if(destroyed||gen!=generation){ready.delete();busy=false;if(!destroyed)play.setEnabled(true);return;}busy=false;play.setEnabled(true);status.setText(used);playWave(ready,pch);});
             }catch(Exception e){ui.post(()->{busy=false;if(!destroyed){play.setEnabled(true);if(gen==generation)status.setText("합성 실패: "+e.getMessage());}});}
             finally{if(out!=null)out.delete();}
         });
     }
-    private void playWave(File f){
+    private void applyPitch(MediaPlayer p,int percent){
+        p.setPlaybackParams(new PlaybackParams().allowDefaults().setAudioFallbackMode(PlaybackParams.AUDIO_FALLBACK_MODE_FAIL).setSpeed(1f).setPitch(percent/100f));
+        if(Math.abs(p.getPlaybackParams().getPitch()-percent/100f)>0.025f)throw new IllegalStateException("피치 적용 확인 실패");
+    }
+    private void playWave(File f,int percent){
         cancelPlayback();playbackFile=f;
         try{
             MediaPlayer p=new MediaPlayer();player=p;
             p.setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build());
             p.setDataSource(f.getAbsolutePath());
-            p.setOnPreparedListener(x->{if(player==x)x.start();});
+            p.setOnPreparedListener(x->{if(player!=x)return;try{applyPitch(x,percent);if(!x.isPlaying())x.start();}catch(Exception e){status.setText("현재 출력 장치에서 피치 적용 실패");cancelPlayback();}});
             p.setOnCompletionListener(x->{if(player==x)cancelPlayback();});
             p.setOnErrorListener((x,a,b)->{if(player==x){status.setText("재생 실패");cancelPlayback();}return true;});
             p.prepareAsync();
