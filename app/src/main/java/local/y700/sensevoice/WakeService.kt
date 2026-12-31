@@ -683,10 +683,20 @@ class WakeService:Service(){
         fun current()=alive.get()&&revision==tuningRevision.get()&&!speechTestRequest.get()&&micTrial.get()===trial
         val frontend=try{WakeFrontEnd(profile)}catch(_:Exception){throw WakeRouteFailure(WakeRouteIssue.NATIVE_INITIALIZE)}
         frontend.use{front->
+            var stereo:StereoInput?=null
             try{
                 micStatus=profile.label+" 입력 확인 중"
                 report(phrase+" · "+profile.label+" 준비 중")
-                val record=openReadyFrontEndRecorder(route,front.input,::current)?:return false
+                if(profile==WakeFrontEndProfile.BEAMFORM && current()) stereo=StereoInput.open(this)
+                val input=stereo
+                val record=if(input==null){
+                    openReadyFrontEndRecorder(route,front.input,::current)?:return false
+                }else{
+                    beamVariant=12
+                    beamSource=MediaRecorder.AudioSource.UNPROCESSED
+                    Log.i("Y700AFE","AFE_STEREO_BOUND hal=2 rate=48000")
+                    null
+                }
                 trial?.start(SystemClock.elapsedRealtime())
                 if(trial==null&&profile==selected)recovery.clear()
                 micPath=if(trial==null)profile.id else "trial"
@@ -701,7 +711,7 @@ class WakeService:Service(){
                 var nextMeter=0L
                 var routeBlockedAt:Long?=null
                 while(current()){
-                    try{readFull(record,front.input)}catch(_:Exception){
+                    try{if(input!=null)input.read(front.input) else readFull(requireNotNull(record),front.input)}catch(_:Exception){
                         if(!current())return false
                         throw WakeRouteFailure(WakeRouteIssue.READ_FAILURE)
                     }
@@ -711,7 +721,7 @@ class WakeService:Service(){
                     if(trial!=null&&!trial.inTime(now)){
                         finishMicTrial(trial);break
                     }
-                    if(now>=nextCheck){
+                    if(record!=null&&now>=nextCheck){
                         val issue=frontEndRouteIssue(record,route)
                         if(issue!=null){
                             if(routeBlockedAt==null){
@@ -768,7 +778,7 @@ class WakeService:Service(){
                     if(trial!=null&&now>=nextMeter){updateMicTrialDisplay(trial,phrase,now,front.channel);nextMeter=now+600L}
                 }
                 return false
-            }finally{releaseRecorder()}
+            }finally{stereo?.close();releaseRecorder()}
         }
     }
     private fun dispatchConfirmedWake(detector:LocalWakeDetector){

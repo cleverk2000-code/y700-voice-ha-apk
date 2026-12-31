@@ -6,3 +6,5 @@ include(":app")
 include(":haonly")
 
 include(":manager")
+
+include(":capture")
