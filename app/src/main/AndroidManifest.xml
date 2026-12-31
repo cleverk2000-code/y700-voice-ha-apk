@@ -55,6 +55,7 @@
             </intent-filter>
         </receiver>
         <service android:name=".WakeService" android:exported="false" android:foregroundServiceType="microphone"/>
+        <service android:name=".WakeCaptureProbeService" android:process=":capture" android:exported="false"/>
         <service android:name=".LocalAssistantService" android:exported="true" android:permission="android.permission.BIND_VOICE_INTERACTION">
             <meta-data android:name="android.voice_interaction" android:resource="@xml/local_assistant"/>
             <intent-filter><action android:name="android.service.voice.VoiceInteractionService"/></intent-filter>

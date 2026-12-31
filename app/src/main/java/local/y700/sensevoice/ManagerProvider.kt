@@ -60,6 +60,7 @@ class ManagerProvider : ContentProvider() {
                 putString("micPath",WakeService.micPath)
                 putInt("micFrames",WakeService.micFrames)
                 putBoolean("micPairDifferent",WakeService.micPairEvidence)
+                putString("micProcessProbe",p.getString(SideProcessMicCheck.PREF,"not_run"))
                 putString("micStatus",WakeService.micStatus)
                 putBoolean("motion",MotionService.running)
                 putBoolean("frame",FrameService.running)

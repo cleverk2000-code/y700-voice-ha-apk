@@ -609,7 +609,7 @@ class WakeService:Service(){
         val beam=route==WakeMicTrialRoute.BEAMFORM
         // The raw positional and indexed layouts remain options; also probe
         // independent Android stereo layouts observed in this tablet's audio policy.
-        val routes=if(beam)listOf(lastRoute,0,1,2,6,7,9,8,11,3,10).distinct() else listOf(0,0)
+        val routes=if(beam)listOf(lastRoute,0,1,2).distinct() else listOf(0,0)
         for((idx,variant) in routes.withIndex()){
             val attempt=idx+1
             if(!isCurrent())return null
@@ -826,7 +826,7 @@ class WakeService:Service(){
                     frontEndProfile=if(nabu)WakeFrontEndProfile.LEGACY
                         else WakeFrontEndProfile.preference(p.getString(WakeFrontEndProfile.KEY,null),Build.MODEL)
                     recovery.clear()
-                    lastRoute=6
+                    lastRoute=0
                     liveFrontEndProfile=frontEndProfile
                     gain=WakeTuning.gain(p.getInt(WakeTuning.GAIN,0))
                     report("호출어 준비 · "+callName)
@@ -860,6 +860,21 @@ class WakeService:Service(){
                             val issue=(e as? WakeRouteFailure)?.issue?:WakeRouteIssue.DETECTOR
                             if(openedTrial!=null)finishMicTrial(openedTrial,issue.label)
                             else{
+                                // A/B only when the main process actually rejected a stereo device.
+                                // runFrontEnd's finally released its recorder; never race a second one.
+                                if(requestedFrontEnd==WakeFrontEndProfile.BEAMFORM&&issue==WakeRouteIssue.DEVICE_CHANNELS&&
+                                    recorder==null&&Build.MODEL.equals("TB320FC",true)){
+                                    val pr=prefs(this)
+                                    if(!pr.contains(SideProcessMicCheck.PREF)){
+                                        pr.edit().putString(SideProcessMicCheck.PREF,"started").apply()
+                                        micStatus="별도 프로세스 실제 마이크 경로 확인 중"
+                                        val observation=runCatching{SideProcessMicCheck.measure(this){
+                                            alive.get()&&tuningRevision.get()==revision&&micTrial.get()==null&&!speechTestRequest.get()
+                                        }}.getOrElse{"error="+it.javaClass.simpleName}
+                                        pr.edit().putString(SideProcessMicCheck.PREF,observation).apply()
+                                        Log.i("Y700AFE","AFE_SAME_UID_PROBE "+observation)
+                                    }
+                                }
                                 recovery.failed(SystemClock.elapsedRealtime(),issue)
                                 liveFrontEndProfile=WakeFrontEndProfile.recover(requestedFrontEnd)
                                 Log.w("Y700AFE","AFE_FALLBACK from="+requestedFrontEnd.id+
