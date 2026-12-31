@@ -20,6 +20,7 @@ internal object VoiceTtsOptions {
     const val ENGINE = "voice_tts_engine"
     const val SPEAKER = "voice_tts_speaker"
     const val RATE = "voice_tts_rate"
+    const val PITCH = "voice_tts_pitch"
     const val SUPER = "supertonic"
     const val GOOGLE = "google"
     const val SUPER_PACKAGE = "org.robbiemed.kotts"
@@ -28,6 +29,7 @@ internal object VoiceTtsOptions {
     fun engine(c: Context) = prefs(c).getString(ENGINE, SUPER).let { if (it == GOOGLE) GOOGLE else SUPER }
     fun speaker(c: Context) = prefs(c).getString(SPEAKER, "F1")?.takeIf { it in speakers } ?: "F1"
     fun rate(c: Context) = prefs(c).getInt(RATE, 96).coerceIn(75, 125)
+    fun pitch(c: Context) = prefs(c).getInt(PITCH, 100).coerceIn(85, 125)
     fun installed(c: Context, pkg: String): Boolean =
         runCatching { c.packageManager.queryIntentServices(Intent(TextToSpeech.Engine.INTENT_ACTION_TTS_SERVICE).setPackage(pkg), 0).isNotEmpty() }.getOrDefault(false)
     fun language(text: String): String {

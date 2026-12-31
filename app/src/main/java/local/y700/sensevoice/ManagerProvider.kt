@@ -31,6 +31,7 @@ class ManagerProvider : ContentProvider() {
                         "sensitivity" -> e.putInt(WakeTuning.SENSITIVITY,number(0..100))
                         "gain" -> e.putInt(WakeTuning.GAIN,number(-6..12))
                         "rate" -> e.putInt(VoiceTtsOptions.RATE,number(75..125))
+                        "pitch" -> e.putInt(VoiceTtsOptions.PITCH,number(85..125))
                         "speaker" -> {require(value in VoiceTtsOptions.speakers);e.putString(VoiceTtsOptions.SPEAKER,value)}
                         "engine" -> {require(value in listOf(VoiceTtsOptions.SUPER,VoiceTtsOptions.GOOGLE));e.putString(VoiceTtsOptions.ENGINE,value)}
                         "fade" -> e.putInt(FadeTiming.KEY,number(300..700).also{require(it in listOf(300,500,700))})
@@ -72,6 +73,7 @@ class ManagerProvider : ContentProvider() {
                 putInt("sensitivity",p.getInt(WakeTuning.SENSITIVITY,50))
                 putInt("gain",p.getInt(WakeTuning.GAIN,0))
                 putInt("rate",VoiceTtsOptions.rate(c))
+                putInt("pitch",VoiceTtsOptions.pitch(c))
                 putInt("fade",p.getInt(FadeTiming.KEY,FadeTiming.DEFAULT))
                 putString("speaker",VoiceTtsOptions.speaker(c))
                 putString("engine",VoiceTtsOptions.engine(c))

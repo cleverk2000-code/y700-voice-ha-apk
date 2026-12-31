@@ -17,3 +17,6 @@ The signing job runs separately from compilation and rejects a different signing
 ## Deployment checks on the physical Y700
 
 An Android package force-stop can remove the approved Fotoo date/location accessibility service from the enabled list. For every authorized deployment or cold diagnostic, capture its pre-operation setting and restore it during cleanup, then verify the actual service is bound, alongside voice, mic, motion and frame settings. Never enable it if it was intentionally disabled by the owner. Follow the [HA Remote Manager deployment safety procedure and tested recovery guard](https://github.com/cleverk2000-code/ha-remote-manager/blob/main/README.md#y700-deployment-and-diagnostic-safety). APK rebuilds alone do not change Android's accessibility state.
+
+## TTS pitch (2.7.63)
+The voice settings support independent 75–125% synthesis rate and 85–125% output pitch (default 100%). Speech uses a private routed stereo AudioTrack at playback speed 1.0; recognition cues keep their original pitch. Google offline English remains preferred for English segments. ManagerProvider can read and set the pitch with the existing signature-protected settings interface. No mic or wake-word changes.

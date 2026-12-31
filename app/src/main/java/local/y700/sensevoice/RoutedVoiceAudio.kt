@@ -44,13 +44,13 @@ internal class RoutedVoiceAudio(context:Context){
     /** Play cues and speech with the same media routing and explicit equal L/R samples. */
     @Synchronized fun playCue(pcm:VoicePcm,alive:()->Boolean={true}):Boolean{
         val mode=mode(c)
-        return playTrack(pcm,alive,mode).also{
+        return playTrack(pcm,alive,mode,100).also{
             Log.i("Y700VoiceCue","media_stereo_ok="+it+" mode="+mode)
         }
     }
     /** Prime with silent PCM and verify the actual route before sending any audible samples. */
-    @Synchronized fun play(pcm:VoicePcm,alive:()->Boolean={true}):Boolean=playTrack(pcm,alive,mode(c))
-    private fun playTrack(source:VoicePcm,alive:()->Boolean,mode:String):Boolean{
+    @Synchronized fun play(pcm:VoicePcm,alive:()->Boolean={true}):Boolean=playTrack(pcm,alive,mode(c),VoiceTtsOptions.pitch(c))
+    private fun playTrack(source:VoicePcm,alive:()->Boolean,mode:String,pitch:Int):Boolean{
         if(closed||!alive())return false
         var track:AudioTrack?=null
         fun active()=!closed&&alive()&&!Thread.currentThread().isInterrupted
@@ -87,6 +87,16 @@ internal class RoutedVoiceAudio(context:Context){
                 return off==data.size&&active()
             }
             a.play()
+            // Speech pitch is independent of the engine synthesis rate. Keep cues at 100%.
+            if(pitch!=100){
+                a.playbackParams=PlaybackParams().allowDefaults()
+                    .setAudioFallbackMode(PlaybackParams.AUDIO_FALLBACK_MODE_FAIL)
+                    .setSpeed(1f).setPitch(pitch/100f)
+                val actualParams=a.playbackParams
+                if(kotlin.math.abs(actualParams.pitch-pitch/100f)>0.001f||kotlin.math.abs(actualParams.speed-1f)>0.001f)
+                    return failure("음성 피치 적용 실패")
+                Log.i("Y700TTS","playback_pitch=$pitch speed=100")
+            }
             val probeEnd=SystemClock.elapsedRealtime()+900
             var actual:AudioDeviceInfo?=null
             do{

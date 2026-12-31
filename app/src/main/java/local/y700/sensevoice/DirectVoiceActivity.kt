@@ -457,7 +457,7 @@ class DirectVoiceActivity:Activity(){
                 override fun onNothingSelected(parent:AdapterView<*>?){}
             }
         })
-        label("Supertonic 음성 · 한국어/영어")
+        label("Supertonic 음성 · Google TTS에는 적용되지 않음")
         val ttsSpeakers=VoiceTtsOptions.speakers
         target.addView(Spinner(this).apply{
             adapter=ArrayAdapter(this@DirectVoiceActivity,android.R.layout.simple_spinner_dropdown_item,
@@ -482,6 +482,19 @@ class DirectVoiceActivity:Activity(){
                 override fun onStopTrackingTouch(s:SeekBar?){}
             })
         })
+        val ttsPitch=label("음높이(피치) · "+VoiceTtsOptions.pitch(this)+"%")
+        target.addView(SeekBar(this).apply{
+            max=40;progress=VoiceTtsOptions.pitch(this@DirectVoiceActivity)-85
+            progressTintList=ColorStateList.valueOf(accent)
+            setOnSeekBarChangeListener(object:SeekBar.OnSeekBarChangeListener{
+                override fun onProgressChanged(s:SeekBar?,v:Int,fromUser:Boolean){
+                    ttsPitch.text="음높이(피치) · "+(v+85)+"%";if(fromUser)p.edit().putInt(VoiceTtsOptions.PITCH,v+85).apply()
+                }
+                override fun onStartTrackingTouch(s:SeekBar?){}
+                override fun onStopTrackingTouch(s:SeekBar?){}
+            })
+        })
+        label("피치는 읽기 속도를 바꾸지 않습니다. 100%가 원래 음높이입니다.")
         button("Supertonic 음성팩 설정 열기"){
             val launch=packageManager.getLaunchIntentForPackage(VoiceTtsOptions.SUPER_PACKAGE)
             if(launch!=null)startActivity(launch) else toast("Ko TTS 엔진을 먼저 설치하세요.")
