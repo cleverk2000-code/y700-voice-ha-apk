@@ -1,0 +1,111 @@
+name: Build and sign standalone Y700 TTS voice preview
+on:
+  push:
+    branches: [feature/tts-tone-preview]
+    paths:
+      - 'tools/tts-tone-preview/**'
+      - '.github/workflows/tts-tone-preview.yml'
+permissions:
+  contents: read
+concurrency:
+  group: tts-tone-preview
+  cancel-in-progress: false
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Stage exact upstream Ko TTS v0.1.1 engine and independent preview UI
+        shell: bash
+        run: |
+          set -euo pipefail
+          git clone --depth 1 --branch v0.1.1 https://github.com/robbie-med/ko_tts.git kotts-base
+          test "$(git -C kotts-base rev-parse HEAD)" = b8f5b632d905ac79e1f0d98b66f5d5cc5c926568
+          test -f kotts-base/LICENSE
+          cp tools/tts-tone-preview/MainActivity.java kotts-base/app/src/main/java/org/robbiemed/kotts/MainActivity.java
+          cp tools/tts-tone-preview/AndroidManifest.xml kotts-base/app/src/main/AndroidManifest.xml
+          mkdir -p kotts-base/app/src/main/java/local/y700/sensevoice kotts-base/app/src/main/assets
+          git show 16cfd4bca80f713dfc8e515f16a2407c5b70dba8:app/src/main/java/local/y700/sensevoice/SpeechParts.java > kotts-base/app/src/main/java/local/y700/sensevoice/SpeechParts.java
+          cp kotts-base/LICENSE kotts-base/app/src/main/assets/KoTTS-LICENSE.txt
+          cp tools/tts-tone-preview/README.md kotts-base/app/src/main/assets/ABOUT.txt
+          python - <<'PY'
+          from pathlib import Path
+          p=Path('kotts-base/app/build.gradle.kts')
+          s=p.read_text()
+          assert 'applicationId = "org.robbiemed.kotts"' in s
+          s=s.replace('applicationId = "org.robbiemed.kotts"','applicationId = "local.y700.tts.preview"')
+          s=s.replace('versionName = "0.1.1"','versionName = "1.0.0"')
+          s=s.replace('include(*abiCodes.keys.toTypedArray())','include("arm64-v8a")').replace('isUniversalApk = true','isUniversalApk = false')
+          p.write_text(s)
+          PY
+          test -d "$ANDROID_HOME/platforms/android-36" || sdkmanager "platforms;android-36"
+          test -x "$ANDROID_HOME/build-tools/35.0.0/apksigner" || sdkmanager "build-tools;35.0.0"
+          cd kotts-base
+          chmod +x gradlew
+          ./gradlew --no-daemon :app:assembleRelease
+          cd ..
+          mkdir -p unsigned
+          APK=$(find kotts-base/app/build/outputs/apk/release -type f -name '*arm64-v8a*unsigned.apk' | head -1)
+          test -n "$APK" && test -s "$APK"
+          cp "$APK" unsigned/preview.apk
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging unsigned/preview.apk | grep -E "^package: name='local.y700.tts.preview'|^native-code:"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tts-preview-unsigned
+          path: unsigned/preview.apk
+          if-no-files-found: error
+          retention-days: 1
+  sign:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 7
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: tts-preview-unsigned
+          path: unsigned
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Sign and verify with existing Y700 identity
+        shell: bash
+        env:
+          Y700_SIGNING_PASSWORD: ${{ secrets.Y700_SIGNING_PASSWORD }}
+          Y700_SIGNING_KEYSTORE_BASE64: ${{ secrets.Y700_SIGNING_KEYSTORE_BASE64 }}
+        run: |
+          set -euo pipefail
+          umask 077
+          trap 'rm -f "$RUNNER_TEMP/y700-preview-sign.p12"' EXIT
+          test "${#Y700_SIGNING_PASSWORD}" -ge 40
+          test -n "$Y700_SIGNING_KEYSTORE_BASE64"
+          printf '%s' "$Y700_SIGNING_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/y700-preview-sign.p12"
+          EXPECT=5a65d5e44d55932b3ac6b7827c9546dd71abe47ca090b10a8a3a468ec5a1bcda
+          actual=$(keytool -exportcert -alias y700 -keystore "$RUNNER_TEMP/y700-preview-sign.p12" -storepass:env Y700_SIGNING_PASSWORD | sha256sum | cut -d' ' -f1)
+          test "$actual" = "$EXPECT"
+          test -x "$ANDROID_HOME/build-tools/35.0.0/apksigner" || sdkmanager "build-tools;35.0.0"
+          mkdir -p out
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" sign --ks "$RUNNER_TEMP/y700-preview-sign.p12" --ks-key-alias y700 --ks-pass env:Y700_SIGNING_PASSWORD --key-pass env:Y700_SIGNING_PASSWORD --out out/Y700-TTS-Preview-1.0.0.apk unsigned/preview.apk
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs out/Y700-TTS-Preview-1.0.0.apk | grep -q "$EXPECT"
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging out/Y700-TTS-Preview-1.0.0.apk | grep "^package: name='local.y700.tts.preview'"
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump permissions out/Y700-TTS-Preview-1.0.0.apk > out/PERMISSIONS.txt
+          ! grep -Eq 'RECORD_AUDIO|BIND_ACCESSIBILITY_SERVICE|SYSTEM_ALERT_WINDOW|CAMERA' out/PERMISSIONS.txt
+          cd out && sha256sum Y700-TTS-Preview-1.0.0.apk > SHA256SUMS
+      - name: Publish separate preview release (not latest Y700 production)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh release create tts-preview-v1.0.0 out/Y700-TTS-Preview-1.0.0.apk out/SHA256SUMS out/PERMISSIONS.txt --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Y700 TTS Voice Preview 1.0.0" --notes "Standalone ARM64 voice comparison. Same Ko TTS v0.1.1 compact model as Y700 2.7.62, F1/96% reference, offline Google English, first-run 190 MB model download. MIT engine source: https://github.com/robbie-med/ko_tts/tree/v0.1.1 . No production APK changes." --latest=false
