@@ -451,6 +451,12 @@ internal class MelonController(private val c:Context){
         android.util.Log.i(MelonBackground.TAG,"RECOVERY_RESOLVER ok="+(result.songs.singleOrNull()?.id=="602862199"))
     }
 
+    fun boxMatch(query:String,alive:()->Boolean):JSONObject? {
+        val match=resolveSearch(query,10000L,alive)
+        if(match.ambiguous) return null
+        val song=match.songs.firstOrNull() ?: return null
+        return JSONObject().put("id",song.id).put("title",song.title).put("artist",song.artist)
+    }
     fun execute(command:MusicCommand,searchBudget:Long=15000,playBudget:Long=6500,alternateQueries:List<String> = emptyList(),choose:((List<String>)->Int?)?=null,alive:()->Boolean):MusicReply{
         val a=command.action
         if(a==MusicAction.FRAME)return MusicReply("사진 액자로 돌아갑니다.",true,"frame")

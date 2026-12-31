@@ -58,6 +58,7 @@ class WakeService:Service(){
     @Volatile private var cachedOrigin:String?=null
     @Volatile private var cachedAuth:String?=null
     override fun onBind(i:Intent?)=null
+    private var box:BoxBridge?=null
     override fun onCreate(){
         super.onCreate()
         voiceWindow=VoiceWindow(this)
@@ -69,6 +70,7 @@ class WakeService:Service(){
         youtube=YouTubeController(this)
         getSystemService(NotificationManager::class.java).createNotificationChannel(NotificationChannel("wake_local","음성 호출 대기",NotificationManager.IMPORTANCE_LOW))
         tts=VoiceTtsRouter(this)
+        box=BoxBridge(this)
     }
     private fun note():Notification{
         val open=PendingIntent.getActivity(this,11,Intent(this,DirectVoiceActivity::class.java),PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
@@ -288,7 +290,7 @@ class WakeService:Service(){
                         voiceWindow.stage("멜론 명령 처리 중…")
                         val alternates=if(music.action==MusicAction.SEARCH)google.lastAlternatives.mapNotNull{MusicRouter.parse(it,roomNames)}.filter{it.action==MusicAction.SEARCH&&MelonSearchLogic.alternateCompatible(music.query,it.query)}.map{it.query}.distinct().take(2)else emptyList()
                         var choiceEnded=false
-                        val reply=melon.execute(music,alternateQueries=alternates,choose=choose@{ options->
+                        val reply=if(BoxBridge.boxSelected(this)) MusicReply("멜론의 외부 스피커 연결을 먼저 해제해 주세요.",false) else melon.execute(music,alternateQueries=alternates,choose=choose@{ options->
                             val menu=options.mapIndexed{i,label->(i+1).toString()+"번. "+label}.joinToString("\n")
                             fun show(){voiceWindow.candidates(text,menu+"\n곡 번호를 말씀하세요.")}
                             show()
@@ -983,6 +985,7 @@ class WakeService:Service(){
         finally{temp.delete()}
     }
     override fun onDestroy(){
+        box?.close();box=null
         alive.set(false);running=false;request?.cancel();catalog.cancel()
         if(::google.isInitialized)google.cancel()
         MelonThemeQueue.clear()

@@ -546,6 +546,26 @@ class DirectVoiceActivity:Activity(){
             setOnCheckedChangeListener{_,on->p.edit().putBoolean("voice_groq_enabled",on).apply()}
         }
         target.addView(groqEnabled)
+        button("아리야 BOX 연결 설정"){
+            val fields=android.widget.LinearLayout(this).apply{orientation=1; setPadding(36,16,36,8)}
+            val address=EditText(this).apply{hint="wss://호스트:8765/box";setSingleLine(true);setText(p.getString("box_url",""))}
+            val secret=EditText(this).apply{
+                hint="연결 암호 (32자 이상)"
+                inputType=InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+                setSaveEnabled(false);importantForAutofill=android.view.View.IMPORTANT_FOR_AUTOFILL_NO
+            }
+            fields.addView(address);fields.addView(secret)
+            AlertDialog.Builder(this).setTitle("Waveshare 1.85C BOX")
+                .setMessage("듣기를 켜면 집 안에서 마이크 소리가 HA를 거쳐 태블릿으로 전달됩니다. 호출 뒤 질문 음성은 Groq로 전송됩니다.")
+                .setView(fields).setPositiveButton("연결"){_,_->
+                    val url=address.text.toString().trim()
+                    val key=secret.text.toString().trim()
+                    if(url.startsWith("wss://") && key.length>=32)
+                        p.edit().putString("box_url",url).putString("box_token",key).apply()
+                    else android.widget.Toast.makeText(this,"주소와 암호를 확인해 주세요.",0).show()
+                }.setNeutralButton("연결 해제"){_,_->p.edit().remove("box_url").remove("box_token").apply()}
+                .setNegativeButton("취소",null).show()
+        }
         val groqState=label(if(GroqKeyVault.configured(this))"API 키 저장됨" else "API 키 미등록")
         label("호출어를 말한 뒤 단어 뜻, 일반 질문, 집 기준 오늘·내일 날씨와 뉴스 헤드라인을 물어보세요. 정보 질문 텍스트는 Groq로 전송합니다. 집 제어·멜론·유튜브는 기존 경로를 사용합니다.")
         button("Groq API 키 등록 · 변경"){

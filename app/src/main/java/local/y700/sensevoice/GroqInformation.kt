@@ -14,7 +14,7 @@ import java.util.concurrent.TimeUnit
 
 internal data class InfoReply(val text:String,val ok:Boolean)
 
-internal class GroqInformation(private val context:Context){
+internal class GroqInformation(private val context:Context,private val child:Boolean=false){
     private val client=OkHttpClient.Builder().callTimeout(7,TimeUnit.SECONDS)
         .followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false).build()
     private val weather=FrameWeatherSource(context,3)
@@ -55,7 +55,7 @@ internal class GroqInformation(private val context:Context){
         }
         val body=JSONObject().put("model","openai/gpt-oss-20b").put("reasoning_effort","low")
             .put("stream",true).put("include_reasoning",false).put("max_completion_tokens",512)
-            .put("messages",JSONArray().put(JSONObject().put("role","system").put("content",base))
+            .put("messages",JSONArray().put(JSONObject().put("role","system").put("content",if(child) base+" 초등학생에게 친근하게 말해요. 쉬운 말로 먼저 답하고 과학이나 자연은 주변에서 볼 수 있는 예를 들어요. 영어 단어는 우리말 뜻과 아주 짧은 영어 예문을 들려줘요. 위험한 실험은 따라 하도록 안내하지 마세요." else base))
                 .put(JSONObject().put("role","user").put("content",JSONObject().put("question",query)
                     .put("public_data",JSONArray(facts)).toString())))
         val request=Request.Builder().url("https://api.groq.com/openai/v1/chat/completions").header("Authorization","Bearer "+key)
