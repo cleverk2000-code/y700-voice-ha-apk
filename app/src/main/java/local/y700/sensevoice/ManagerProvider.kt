@@ -22,7 +22,8 @@ class ManagerProvider : ContentProvider() {
             val p=prefs(c)
             var result="ok"
             when(method) {
-                "status" -> Unit
+                "status" -> if(WakeService.running)VoiceStandby.healthy() else Unit
+                "ensure" -> result=VoiceStandby.ensure(c,arg=="boot")
                 "set" -> {
                     val value=requireNotNull(extras?.getString("value"))
                     fun number(range:IntRange)=value.toInt().also{require(it in range)}
@@ -57,6 +58,8 @@ class ManagerProvider : ContentProvider() {
                 putString("result",result)
                 putString("version",c.packageManager.getPackageInfo(c.packageName,0).versionName)
                 putBoolean("voice",WakeService.running)
+                putBoolean("wakeWanted",VoiceStandby.wanted(c))
+                putBoolean("batteryExempt",c.getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(c.packageName))
                 putString("micSaved",p.getString(WakeFrontEndProfile.KEY,"default"))
                 putString("micPath",WakeService.micPath)
                 putBoolean("aecAdvertised",runCatching{android.media.audiofx.AcousticEchoCanceler.isAvailable()}.getOrDefault(false))

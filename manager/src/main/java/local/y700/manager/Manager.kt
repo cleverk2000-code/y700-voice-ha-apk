@@ -48,7 +48,10 @@ class Enroll:Activity(){
 }
 class Boot:BroadcastReceiver(){
     override fun onReceive(c:Context,i:Intent){
-        if(c.pref().getBoolean("enabled",false))runCatching{c.startLink()}
+        if(c.pref().getBoolean("enabled",false))runCatching{
+            if(i.action==Intent.ACTION_BOOT_COMPLETED)c.pref().edit().putBoolean("afterBoot",true).apply()
+            c.startLink()
+        }
     }
 }
 
@@ -130,8 +133,11 @@ class MainActivity:Activity(){
                 status.text=if(on)Link.state else "연결 해제됨"
                 diag.text=runCatching{
                     val s=voice()
+                    val power=getSystemService(PowerManager::class.java)
+                    val exempt=listOf(APP,"local.y700.capture",packageName).count{power.isIgnoringBatteryOptimizations(it)}
                     "Voice "+s.getString("version")+"   ·   음성 "+(if(s.getBoolean("voice"))"실행 중" else "중지")+
-                    "\n민감도 "+s.getInt("sensitivity")+"%   ·   게인 "+s.getInt("gain")+" dB   ·   "+s.getString("speaker")+" / "+s.getInt("rate")+"%"
+                    "\n민감도 "+s.getInt("sensitivity")+"%   ·   게인 "+s.getInt("gain")+" dB   ·   "+s.getString("speaker")+" / "+s.getInt("rate")+"%"+
+                    "\n배터리 최적화 예외 "+exempt+"/3  ·  대기 감시 "+(if(on&&s.optBoolean("wakeWanted"))"사용" else "중지")
                 }.getOrDefault("Voice 연결 확인 필요")
                 input.visibility=if(on)8 else 0;connect.visibility=input.visibility
                 restart.visibility=if(on)0 else 8;disconnect.visibility=restart.visibility
@@ -155,6 +161,44 @@ class Link:Service(){
     private var retry:ScheduledFuture<*>?=null
     private var client:OkHttpClient?=null
     private var reconnects=0
+    private var misses=0
+    private var nextTry=0L
+    private var attempts=0
+    private var prompted=false
+    private fun prompt(on:Boolean){
+        if(prompted==on)return
+        val nm=getSystemService(NotificationManager::class.java)
+        if(!on){nm.cancel(710);prompted=false;return}
+        val open=packageManager.getLaunchIntentForPackage(APP)?:return
+        val action=PendingIntent.getActivity(this,10,open,PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        nm.notify(710,Notification.Builder(this,"link").setSmallIcon(android.R.drawable.ic_btn_speak_now)
+            .setContentTitle("Y700 음성 대기 복구").setContentText("음성 호출을 재개하려면 누르세요.")
+            .setContentIntent(action).setAutoCancel(true).build())
+        prompted=true
+    }
+    // Local only, independent of the network. Never restart merely because an
+    // audio frame counter stalls during speech, music, trials or a model reload.
+    private fun monitor(){
+        if(closed||!pref().getBoolean("enabled",false)||!getSystemService(UserManager::class.java).isUserUnlocked)return
+        val info=packageManager.getApplicationInfo(APP,0)
+        if(!info.enabled || (info.flags and android.content.pm.ApplicationInfo.FLAG_STOPPED)!=0)return
+        val state=voice()
+        if(!state.optBoolean("wakeWanted")||state.optBoolean("voice")||state.optBoolean("paused")){
+            if(misses>0)android.util.Log.i("Y700Standby","Monitor cleared voice="+state.optBoolean("voice"))
+            misses=0;attempts=0;nextTry=0L;prompt(false)
+            if(pref().getBoolean("afterBoot",false))pref().edit().remove("afterBoot").apply()
+            return
+        }
+        val now=SystemClock.elapsedRealtime()
+        if(++misses<2||now<nextTry||closed||!pref().getBoolean("enabled",false))return
+        if(attempts>=4){prompt(true);return}
+        val boot=pref().getBoolean("afterBoot",false)
+        nextTry=now+when(attempts){0->30000L;1->60000L;else->180000L}
+        attempts++
+        val result=voice("ensure",if(boot)"boot" else "resume").optString("result")
+        android.util.Log.i("Y700Standby","Missing listener recovery="+result)
+        if(result=="needs_user"||attempts>1)prompt(true)
+    }
     private fun notifyState(s:String){
         state=s
         val open=PendingIntent.getActivity(this,0,Intent(this,MainActivity::class.java),PendingIntent.FLAG_IMMUTABLE)
@@ -168,6 +212,10 @@ class Link:Service(){
         getSystemService(NotificationManager::class.java).createNotificationChannel(
             NotificationChannel("link","HA 연결",NotificationManager.IMPORTANCE_LOW))
         notifyState("연결 준비 중")
+        getSystemService(NotificationManager::class.java).cancel(710)
+        worker.scheduleWithFixedDelay({
+            runCatching{monitor()}.onFailure{android.util.Log.w("Y700Standby","Monitor "+it.javaClass.simpleName)}
+        },12,20,TimeUnit.SECONDS)
     }
     override fun onStartCommand(i:Intent?,flags:Int,id:Int):Int{
         if(!pref().getBoolean("enabled",false)){stopSelf();return START_NOT_STICKY}
@@ -248,7 +296,7 @@ class Link:Service(){
             .put("manager",packageManager.getPackageInfo(packageName,0).versionName).toString())
     }
     override fun onDestroy(){
-        closed=true;ws?.cancel();worker.shutdownNow();updates.shutdownNow()
+        closed=true;getSystemService(NotificationManager::class.java).cancel(710);ws?.cancel();worker.shutdownNow();updates.shutdownNow()
         client?.dispatcher?.cancelAll()
         state="연결 해제됨"
         super.onDestroy()
