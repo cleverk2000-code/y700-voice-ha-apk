@@ -107,19 +107,50 @@ internal class VoiceTtsRouter(context: Context) {
             return voices.firstOrNull { it.name == desired }
                 ?: voices.firstOrNull { it.name.startsWith("$lang-supertonic-") && it.name.endsWith("-F1") }
         }
-        return voices.maxByOrNull { it.quality }
+        return voices.maxWithOrNull(compareBy<Voice> {
+            if (lang == "en" && it.locale.country == "US") 1 else 0
+        }.thenBy { it.quality })
     }
     @Synchronized fun synthesize(text: String, target: File): Boolean {
         if (!active.get() || text.isBlank()) return false
+        val parts = SpeechParts.split(text)
+        if (parts.isEmpty()) return false
+        if (parts.size == 1) return synthesizeRun(text, target, parts.first().lang)
+        val joined = SpeechParts.Wave()
+        val temp = File.createTempFile("bilingual-", ".wav", app.cacheDir)
+        try {
+            val used = linkedSetOf<String>()
+            for (part in parts) {
+                if (!active.get() || !synthesizeRun(part.text, temp, part.lang)) return false
+                val pcm = VoicePcmCodec.wave(temp.readBytes())
+                require(pcm.bits == 16)
+                joined.append(pcm.data, pcm.rate, pcm.channels)
+                used.add(lastResult.substringBeforeLast(" · "))
+            }
+            if (!active.get()) return false
+            target.writeBytes(joined.finish())
+            lastResult = used.joinToString(" / ")
+            return true
+        } catch (e: InterruptedException) {
+            throw e
+        } catch (_: Exception) {
+            lastResult = "한영 혼합 음성 연결 실패"
+            return false
+        } finally { temp.delete() }
+    }
+    private fun synthesizeRun(text: String, target: File, lang: String): Boolean {
         val preferred = VoiceTtsOptions.engine(app)
-        val candidates = if (preferred == VoiceTtsOptions.SUPER) listOf(supertonic, google) else listOf(google)
-        val lang = VoiceTtsOptions.language(text)
+        val candidates = when {
+            lang == "en" -> listOf(google, supertonic)
+            preferred == VoiceTtsOptions.SUPER -> listOf(supertonic, google)
+            else -> listOf(google)
+        }
         for (slot in candidates) {
             if (!active.get()) return false
             if (!slot.ready) slot.init.await(1500, TimeUnit.MILLISECONDS)
             val e = slot.tts ?: continue
             if (!slot.ready) continue
-            val v = runCatching { choose(e, slot, lang) ?: choose(e, slot, "ko") }.getOrNull() ?: continue
+            val v = runCatching { choose(e, slot, lang) }.getOrNull() ?: continue
             val task = Job(UUID.randomUUID().toString())
             val started = SystemClock.elapsedRealtime()
             try {
@@ -139,7 +170,7 @@ internal class VoiceTtsRouter(context: Context) {
             catch (_: Exception) { }
             finally { job = null; runCatching { e.stop() } }
         }
-        lastResult = "사용 가능한 오프라인 TTS 합성 실패"
+        lastResult = if (lang == "en") "오프라인 영어 음성을 확인해 주세요." else "사용 가능한 오프라인 TTS 합성 실패"
         return false
     }
     fun close() {

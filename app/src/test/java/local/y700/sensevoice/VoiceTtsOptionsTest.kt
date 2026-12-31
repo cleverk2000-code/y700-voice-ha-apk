@@ -4,6 +4,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class VoiceTtsOptionsTest {
+    @Test fun mixedPronunciationAndWave() { SpeechPartsCheck.main(emptyArray<String>()) }
     @Test fun choosesEnglishOnlyForLatinWithoutHangul() {
         assertEquals("en", VoiceTtsOptions.language("Glimmer."))
         assertEquals("en", VoiceTtsOptions.language("I saw a glimmer of light."))
