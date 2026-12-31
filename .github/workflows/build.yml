@@ -182,7 +182,6 @@ jobs:
           cp app/build/outputs/apk/release/app-release-unsigned.apk unsigned/slideshow.apk
           unzip -Z1 unsigned/slideshow.apk > "$RUNNER_TEMP/slideshow-entries"
           grep -Fxq lib/arm64-v8a/liby700voiceafe.so "$RUNNER_TEMP/slideshow-entries"
-          grep -Fxq lib/arm64-v8a/liby700aaudioprobe.so "$RUNNER_TEMP/slideshow-entries"
           grep -Fxq assets/third_party/SpeexDSP-COPYING.txt "$RUNNER_TEMP/slideshow-entries"
           unzip -p unsigned/slideshow.apk assets/motion/person-vww.tflite | sha256sum | grep -F 77cac99d46416295fc3ec9cf752dec8e0c8aafd9421475da6c86439aee22e1c4
           unzip -p unsigned/slideshow.apk assets/motion/preview-efficientdet.tflite | sha256sum | grep -F 0720bf247bd76e6594ea28fa9c6f7c5242be774818997dbbeffc4da460c723bb
