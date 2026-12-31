@@ -10,7 +10,7 @@ import android.provider.Settings
 /** Separate effective state: pausing never edits the user's individual feature preferences. */
 internal object MasterPause {
     internal const val KEY="slideshow_master_paused"
-    fun paused(c:Context)=prefs(c).getBoolean(KEY,false)
+    fun paused(c:Context)=prefs(c).getBoolean(KEY,false)||MicIsolationGate.blocks(c)
     internal data class Features(val frame:Boolean,val motion:Boolean,val wake:Boolean)
     internal fun resumePlan(frame:Boolean,motion:Boolean,wake:Boolean,sideKey:Boolean)=Features(frame,motion,wake&&!sideKey)
     fun setFromSettings(c:Context,on:Boolean) {
@@ -23,6 +23,11 @@ internal object MasterPause {
             runCatching { FotooLocationDb.pauseJobs(c) }
             return
         }
+        restoreConfigured(c)
+    }
+    /** Resume without changing any user preference, including the real pause state. */
+    fun restoreConfigured(c:Context) {
+        if(paused(c))return
         runCatching { FotooLocationDb.ensureScheduled(c) }
         val p=prefs(c)
         val draw=Settings.canDrawOverlays(c)

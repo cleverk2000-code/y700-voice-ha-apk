@@ -35,6 +35,7 @@ class MainActivity : Activity() {
         super.onWindowFocusChanged(hasFocus)
         if(!hasFocus||routed||isFinishing||isDestroyed)return
         routed=true
+        if(MicIsolationGate.active(this)){finish();return}
         val p=prefs(this)
         val frame=PhotoFrameController.launchIntent(this,VideoReturn.framePackage(this))
         // Keep current settings; open settings instead if Fotoo or its overlay permissions are absent.

@@ -65,6 +65,8 @@ class WakeService:Service(){
     private var box:BoxBridge?=null
     override fun onCreate(){
         super.onCreate()
+        // During the supervised cold probe do not initialize speech/TTS/Box at all.
+        if(MicIsolationGate.active(this))return
         voiceWindow=VoiceWindow(this)
         information=GroqInformation(this)
         cues=VoiceCues(this)
@@ -85,7 +87,7 @@ class WakeService:Service(){
     }
     private fun report(s:String){status=s;getSystemService(NotificationManager::class.java).notify(10302,note())}
     override fun onStartCommand(i:Intent?,flags:Int,startId:Int):Int{
-        if(MasterPause.paused(this)){stopSelf();return START_NOT_STICKY}
+        if(MasterPause.paused(this)||MicIsolationGate.active(this)){stopSelf();return START_NOT_STICKY}
         val p=prefs(this)
         if(i?.action=="stop"){p.edit().putBoolean("wake_enabled",false).apply();stopSelf();return START_NOT_STICKY}
         val kwsTest=i?.action==WakeTuning.LISTEN_TEST
