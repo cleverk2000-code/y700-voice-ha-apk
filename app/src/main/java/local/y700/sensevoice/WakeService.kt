@@ -508,7 +508,7 @@ class WakeService:Service(){
     }
     private val recovery=WakeRecovery()
     private var beamSource=MediaRecorder.AudioSource.UNPROCESSED
-    private var lastRoute=3
+    private var lastRoute=6
     private var beamVariant=3
     private fun captureSource(route:WakeMicTrialRoute)=
         if(route==WakeMicTrialRoute.BEAMFORM)beamSource else micTrialSource(route)
@@ -533,10 +533,19 @@ class WakeService:Service(){
         val beam=route==WakeMicTrialRoute.BEAMFORM
         if(beam){
             beamVariant=variant
-            beamSource=if(variant==2||variant==5)MediaRecorder.AudioSource.VOICE_RECOGNITION else MediaRecorder.AudioSource.UNPROCESSED
+            beamSource=when(variant){
+                2,5,10->MediaRecorder.AudioSource.VOICE_RECOGNITION
+                6,7,11->MediaRecorder.AudioSource.CAMCORDER
+                8->MediaRecorder.AudioSource.MIC
+                else->MediaRecorder.AudioSource.UNPROCESSED
+            }
         }
         val source=captureSource(route)
-        val mask=if(route.channels==2)AudioFormat.CHANNEL_IN_STEREO else AudioFormat.CHANNEL_IN_MONO
+        val mask=when{
+            beam&&(variant==7||variant==9||variant==10)->AudioFormat.CHANNEL_IN_FRONT_BACK
+            route.channels==2->AudioFormat.CHANNEL_IN_STEREO
+            else->AudioFormat.CHANNEL_IN_MONO
+        }
         val rate=route.sampleRate
         val min=AudioRecord.getMinBufferSize(rate,mask,AudioFormat.ENCODING_PCM_16BIT)
         if(min<=0)throw WakeRouteFailure(WakeRouteIssue.BUFFER_FORMAT)
@@ -547,17 +556,20 @@ class WakeService:Service(){
                         if(beam&&variant==3)setChannelIndexMask(3) else setChannelMask(mask)
                     }.build())
                 .setBufferSizeInBytes(maxOf(min*2,if(beam)48000 else 4096))
-            if(!beam&&Build.VERSION.SDK_INT>=31)builder.setContext(this)
+            // A normal Android shared source, never request exclusive capture or
+            // modify system mode, assistant role, Bluetooth, microphone privacy or FX.
+            if(beam&&source==MediaRecorder.AudioSource.CAMCORDER&&Build.VERSION.SDK_INT>=30)builder.setPrivacySensitive(false)
+            if((!beam||variant>=6)&&Build.VERSION.SDK_INT>=31)builder.setContext(this)
             builder.build()
         }catch(_:Exception){throw WakeRouteFailure(WakeRouteIssue.BUILD_RECORD)}
         try{
             if(r.state!=AudioRecord.STATE_INITIALIZED)throw WakeRouteFailure(WakeRouteIssue.BUILD_RECORD)
             if(r.channelCount!=route.channels||r.sampleRate!=rate||r.audioFormat!=AudioFormat.ENCODING_PCM_16BIT)
                 throw WakeRouteFailure(WakeRouteIssue.CLIENT_FORMAT)
-            if(beam&&(variant in 1..2||variant in 4..5)){
+            if(beam&&(variant in 1..2||variant in 4..6||variant==11)){
                 val mics=getSystemService(AudioManager::class.java).getDevices(AudioManager.GET_DEVICES_INPUTS)
                     .filter{it.type==AudioDeviceInfo.TYPE_BUILTIN_MIC&&2 in it.channelCounts}.sortedBy{it.id}
-                val mic=mics.getOrNull(if(variant>=4)1 else 0)?:throw WakeRouteFailure(WakeRouteIssue.DEVICE_PENDING)
+                val mic=mics.getOrNull(if(variant==4||variant==5||variant==11)1 else 0)?:throw WakeRouteFailure(WakeRouteIssue.DEVICE_PENDING)
                 if(!r.setPreferredDevice(mic))throw WakeRouteFailure(WakeRouteIssue.DEVICE_PENDING)
             }
             try{r.startRecording()}catch(_:Exception){throw WakeRouteFailure(WakeRouteIssue.START_RECORD)}
@@ -595,7 +607,9 @@ class WakeService:Service(){
         isCurrent:()->Boolean):AudioRecord?{
         var last=WakeRouteIssue.CONFIG_PENDING
         val beam=route==WakeMicTrialRoute.BEAMFORM
-        val routes=if(beam)listOf(lastRoute,3,0,1,2,4,5).distinct() else listOf(0,0)
+        // The raw positional and indexed layouts remain options; also probe
+        // independent Android stereo layouts observed in this tablet's audio policy.
+        val routes=if(beam)listOf(lastRoute,6,7,9,8,11,3,2,10).distinct() else listOf(0,0)
         for((idx,variant) in routes.withIndex()){
             val attempt=idx+1
             if(!isCurrent())return null
@@ -629,7 +643,8 @@ class WakeService:Service(){
                                 " recorderCh="+r.channelCount+" clientCh="+c.clientFormat.channelCount+
                                 " clientMask="+c.clientFormat.channelMask.toUInt().toString(16)+
                                 " deviceCh="+c.format.channelCount+" deviceMask="+c.format.channelMask.toUInt().toString(16)+
-                                " deviceHz="+c.format.sampleRate)
+                                " deviceHz="+c.format.sampleRate+" devType="+(r.routedDevice?.type?:0)+
+                                " requested="+captureSource(route)+" actualSrc="+c.audioSource+" mode="+getSystemService(AudioManager::class.java).mode)
                         }}
                     }
                     last=problem
@@ -641,7 +656,7 @@ class WakeService:Service(){
             finally{if(!keep)releaseRecorder()}
             if(!isCurrent())return null
             Log.i("Y700AFE","AFE_START_RETRY route="+route.id+" attempt="+attempt+" reason="+last.name)
-            if(last==WakeRouteIssue.PLATFORM||last==WakeRouteIssue.BUFFER_FORMAT||last==WakeRouteIssue.SILENCED)break
+            if(last==WakeRouteIssue.PLATFORM||(!beam&&last==WakeRouteIssue.BUFFER_FORMAT)||last==WakeRouteIssue.SILENCED)break
             if(idx<routes.lastIndex)SystemClock.sleep(150)
         }
         throw WakeRouteFailure(last)
@@ -800,7 +815,7 @@ class WakeService:Service(){
                     frontEndProfile=if(nabu)WakeFrontEndProfile.LEGACY
                         else WakeFrontEndProfile.preference(p.getString(WakeFrontEndProfile.KEY,null),Build.MODEL)
                     recovery.clear()
-                    lastRoute=3
+                    lastRoute=6
                     liveFrontEndProfile=frontEndProfile
                     gain=WakeTuning.gain(p.getInt(WakeTuning.GAIN,0))
                     report("호출어 준비 · "+callName)
