@@ -19,6 +19,7 @@ public final class MicIsolationActivity extends Activity {
     private AudioManager am;
     private int stage;
     private int variant;
+    private boolean aaudio;
     private static void log(String message){Log.i(TAG,message);}
     @Override public void onCreate(Bundle b){
         super.onCreate(b);
@@ -36,6 +37,7 @@ public final class MicIsolationActivity extends Activity {
         TextView v=new TextView(this);v.setText("Y700 마이크 경로 진단 중 · 소리 재생 없음");setContentView(v);
         stage=getIntent().getIntExtra("stage",0);
         variant=getIntent().getIntExtra("variant",0);
+        aaudio=getIntent().getBooleanExtra("aaudio",false);
         am=getSystemService(AudioManager.class);
         new Thread(this::test,"exact-y700-cold-microphone-probe").start();
     }
@@ -63,6 +65,16 @@ public final class MicIsolationActivity extends Activity {
             log("COLD_READY stage="+stage+" active_recordings=0 sdk="+Build.VERSION.SDK_INT+
                 " target="+getApplicationInfo().targetSdkVersion+" audio_mode="+am.getMode()+
                 " raw="+am.getProperty(AudioManager.PROPERTY_SUPPORT_AUDIO_SOURCE_UNPROCESSED));
+            if(aaudio){
+                boolean available=AAudioMicProbe.supported();
+                if(!available){log("AAUDIO_DONE pass=false reason=api_lt34");return;}
+                AAudioMicProbe.load();
+                boolean normal=aaudioProbe(0);
+                if(!zeroClients())throw new IllegalStateException("native_active");
+                boolean fast=aaudioProbe(1);
+                log("AAUDIO_DONE pass="+(normal||fast)+" normal="+normal+" low="+fast);
+                return;
+            }
             ArrayList<AudioDeviceInfo> devices=new ArrayList<>();
             for(AudioDeviceInfo d:am.getDevices(AudioManager.GET_DEVICES_INPUTS))if(d.getType()==15)devices.add(d);
             AudioDeviceInfo mic=devices.stream().filter(d->d.getId()==17).findFirst().orElse(null);
@@ -80,6 +92,60 @@ public final class MicIsolationActivity extends Activity {
         }catch(Throwable t){log("COLD_DONE stage="+stage+" pass=false reason="+t.getClass().getSimpleName());}
         finally{if(modules!=null)try{modules.close();}catch(Exception ignored){}
             runOnUiThread(this::finish);}
+    }
+    /** Native callback captures exactly 160ms warmup + 14.4s of 48k stereo
+     * client frames. Hardware query APIs are distinct from the client format.
+     * The callback consumes PCM immediately; Java sees scalar values only. */
+    private boolean aaudioProbe(int low){
+        String tag="low="+low;
+        long handle=AAudioMicProbe.open(low,17,9);
+        if(handle<=0){log("AAUDIO_RESULT "+tag+" pass=false open_error="+handle);return false;}
+        long begun=SystemClock.elapsedRealtime();
+        long[] m=null;
+        int min=999,max=0,invalid=0,maxClients=0;
+        boolean routed=false;
+        long reportAt=240000;
+        try{
+            while(current()&&SystemClock.elapsedRealtime()-begun<23000){
+                m=AAudioMicProbe.stats(handle);
+                if(m==null||m.length!=22)throw new IllegalStateException("native_stats");
+                if(m[17]!=0){log("AAUDIO_ERROR "+tag+" code="+m[17]);break;}
+                int clients=am.getActiveRecordingConfigurations().size();
+                maxClients=Math.max(maxClients,clients);
+                if(m[0]>0){
+                    min=Math.min(min,(int)m[5]);max=Math.max(max,(int)m[5]);
+                    if(m[5]!=2||m[6]!=48000||m[7]<=0||
+                       m[8]!=2||m[9]!=48000||m[10]!=1||m[12]!=1||m[13]!=17||m[14]!=9||clients>1)invalid++;
+                    if(!routed){
+                        log("AAUDIO_ROUTE "+tag+" app="+m[8]+" rate="+m[9]+" format="+m[10]+
+                            " hal="+m[5]+" hw_rate="+m[6]+" hw_format="+m[7]+
+                            " performance="+m[11]+" shared="+m[12]+" device="+m[13]+" preset="+m[14]+
+                            " session="+m[21]+" burst="+m[19]+" buffer="+m[20]+" configs="+clients);
+                        routed=true;
+                    }
+                    if(m[0]>=reportAt){log("AAUDIO_PROGRESS "+tag+" frames="+m[0]+" min_hal="+min+" max_hal="+max+" configs="+clients);reportAt+=240000;}
+                }
+                if(m[0]>=691200)break;
+                SystemClock.sleep(150);
+            }
+            if(m==null){log("AAUDIO_RESULT "+tag+" pass=false reason=empty");return false;}
+            // Wait-free aggregate counters have settled because count is updated
+            // last per callback and no samples enter after 691,200.
+            long n=m[0],diff=m[1],l=m[2],r=m[3],cross=m[4];
+            double corr=cross/Math.sqrt(Math.max(1.0,(double)l*r));
+            long elapsed=SystemClock.elapsedRealtime()-begun;
+            boolean modeMatched=(low==0?m[11]==10:m[11]==12);
+            boolean ok=current()&&n==691200&&min==2&&max==2&&invalid==0&&m[17]==0&&
+                maxClients<=1&&modeMatched&&diff>0&&l>0&&r>0&&Math.abs(corr)<0.9995&&elapsed>=14000;
+            log("AAUDIO_RESULT "+tag+" pass="+ok+" frames="+n+" min_hal="+min+" max_hal="+max+
+                " hw_rate="+m[6]+" hw_format="+m[7]+" performance="+m[11]+" shared="+m[12]+
+                " device="+m[13]+" preset="+m[14]+" invalid="+invalid+" configs="+maxClients+
+                " callbacks="+m[18]+" xrun="+m[15]+" error="+m[17]+" elapsed_ms="+elapsed+
+                " corr1k="+Math.round(1000*corr)+" diff="+diff+
+                " rms_l="+(long)Math.sqrt(l/Math.max(1L,n))+" rms_r="+(long)Math.sqrt(r/Math.max(1L,n)));
+            return ok;
+        }catch(Throwable t){log("AAUDIO_RESULT "+tag+" pass=false reason="+t.getClass().getSimpleName());return false;}
+        finally{AAudioMicProbe.close(handle);}
     }
     boolean probe(int src,int rate,int mode,AudioDeviceInfo device){
         if(!current())return false;
