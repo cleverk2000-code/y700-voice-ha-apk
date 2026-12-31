@@ -70,4 +70,31 @@ class WakeInteractionTest {
         assertTrue(WakeReplyVolume.level(true,12,-33)>=WakeReplyVolume.level(true,12,-62))
         assertTrue(WakeReplyVolume.level(true,12,-30)<=1f)
     }
+    @Test fun finalPlaceholderDoesNotDiscardCommandAfterReadyBeep(){
+        val utterance="멜론에서 소연의 퇴사할게요 틀어 줘"
+        assertEquals(listOf(utterance),FinalRecognition.choices(listOf("", " ", null, utterance,utterance)){it})
+    }
+    @Test fun finalPlaceholderDoesNotDiscardContinuousCommand(){
+        val utterance="멜론에서 소연의 퇴사할게요 틀어 줘"
+        assertEquals(listOf(utterance),FinalRecognition.choices(listOf(" ","아리야 "+utterance)){
+            WakeTranscript.command(it,"아리야")
+        })
+        assertEquals(listOf("거실 불 켜줘"),FinalRecognition.choices(listOf("","야 거실 불 켜줘")){
+            WakeTranscript.command(it,"아리야")
+        })
+    }
+    @Test fun unsafeFirstRealResultCannotBeReplacedByAlternative(){
+        assertTrue(FinalRecognition.choices(listOf("","아리야","거실 불 켜줘")){
+            WakeTranscript.command(it,"아리야")
+        }.isEmpty())
+        assertTrue(FinalRecognition.choices(listOf("","잘 모르겠어","안방도")){
+            if(it=="안방도")"안방 조명 켜줘" else null
+        }.isEmpty())
+    }
+    @Test fun emptyFinalCannotRunAnEarlierPartial(){
+        val displayOnly="거실 불 켜줘"
+        assertTrue(displayOnly.isNotBlank())
+        assertTrue(FinalRecognition.choices(emptyList()){it}.isEmpty())
+        assertTrue(FinalRecognition.choices(listOf(null,""," ")){it}.isEmpty())
+    }
 }

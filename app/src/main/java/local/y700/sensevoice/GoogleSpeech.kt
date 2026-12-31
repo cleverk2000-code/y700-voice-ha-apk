@@ -57,6 +57,7 @@ internal class GoogleSpeech(private val context:Context,private val window:Voice
         @Volatile var text:String?=null
         @Volatile var failure:String?=null
         @Volatile var heard=false
+        @Volatile var commandPartialSeen=false
         @Volatile var noSpeech=false
         var recognizer:SpeechRecognizer?=null
         var timeout:Runnable?=null
@@ -112,6 +113,7 @@ internal class GoogleSpeech(private val context:Context,private val window:Voice
         fun closeMic(){if(start!=null)start.close() else input?.close()}
         val pipe=if(external)runCatching{CommandPcm()}.getOrNull()?:run{closeMic();throw PcmUnavailable()} else null
         val quietMode=start!=null||follow!=null
+        val route=if(follow!=null)"follow" else if(start!=null)"continuous" else if(external)"ready_pcm" else "ready_platform"
         fun transformed(line:String):String?=when{
             follow!=null->follow(line)
             start!=null->WakeTranscript.command(line,start.phrase,start.knownPrefixes)
@@ -152,24 +154,33 @@ internal class GoogleSpeech(private val context:Context,private val window:Voice
                     override fun onError(code:Int){
                         if(external&&!s.heard&&(code==SpeechRecognizer.ERROR_AUDIO||code==SpeechRecognizer.ERROR_CLIENT||
                             code==SpeechRecognizer.ERROR_RECOGNIZER_BUSY||pipe?.consumed==0))s.pcmError=true
+                        if(s.finished.get())return
+                        android.util.Log.i("Y700VoiceFinal","route="+route+" callback=error code="+code+
+                            " heard="+s.heard+" usablePartial="+s.commandPartialSeen)
                         finish(s,error=errorMessage(code),noSpeech=noSpeechError(code,s.heard)||
-                            (quietMode&&code in setOf(SpeechRecognizer.ERROR_NO_MATCH,SpeechRecognizer.ERROR_SPEECH_TIMEOUT)))
+                            (quietMode&&!s.commandPartialSeen&&code in setOf(SpeechRecognizer.ERROR_NO_MATCH,SpeechRecognizer.ERROR_SPEECH_TIMEOUT)))
                     }
                     override fun onResults(results:Bundle?){
+                        if(s.finished.get())return
                         val raw=results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION).orEmpty()
-                        val first=raw.firstOrNull()?.let(::transformed)
-                        // Do not promote an unrelated alternative when the most likely
-                        // result is just the wake phrase or out-of-context follow-up.
-                        val choices=if(first==null)emptyList() else (listOf(first)+raw.drop(1).mapNotNull(::transformed)).distinct().take(5)
-                        if(!s.finished.get())lastAlternatives=choices.drop(1)
+                        val choices=FinalRecognition.choices(raw,::transformed)
+                        lastAlternatives=choices.drop(1)
+                        android.util.Log.i("Y700VoiceFinal","route="+route+" callback=results raw="+raw.size+
+                            " nonblank="+raw.count{!it.isNullOrBlank()}+" usable="+choices.size+
+                            " heard="+s.heard+" usablePartial="+s.commandPartialSeen)
                         val text=choices.firstOrNull()
-                        if(text.isNullOrBlank())finish(s,error="인식된 문장이 없습니다.",noSpeech=quietMode||!s.heard) else finish(s,text=text)
+                        if(text.isNullOrBlank())finish(s,error="인식된 문장이 없습니다.",
+                            noSpeech=if(quietMode)!s.commandPartialSeen else !s.heard) else finish(s,text=text)
                     }
                     override fun onPartialResults(results:Bundle?){
-                        if(!s.finished.get())results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.takeIf{it.isNotBlank()}?.let{
-                            s.heard=true;s.silence?.stop()
-                            if(follow==null)transformed(it)?.let{value->window.partial(value);partial?.invoke(value)}
-                        }
+                        if(!s.finished.get())results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                            ?.firstOrNull{!it.isNullOrBlank()}?.let{
+                                s.heard=true;s.silence?.stop()
+                                transformed(it)?.let{value->
+                                    if(value!=WakeTranscript.FOLLOW_READY)s.commandPartialSeen=true
+                                    if(follow==null){window.partial(value);partial?.invoke(value)}
+                                }
+                            }
                     }
                     override fun onEvent(eventType:Int,params:Bundle?){}
                 })
@@ -221,7 +232,7 @@ internal class GoogleSpeech(private val context:Context,private val window:Voice
                                     logged=true
                                 }
                                 if(now-started>=15000 || (voiced>=6 && s.heard && now-lastVoice>1400) ||
-                                    (!s.heard&&voiced<6&&now-started>(if(start!=null)1600L else 6500L)))break
+                                    (!s.heard&&voiced<6&&now-started>6500L))break
                             }
                     }finally{if(start==null)front.close()}
                 }catch(t:Throwable){
