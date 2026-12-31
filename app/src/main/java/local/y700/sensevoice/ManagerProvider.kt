@@ -59,6 +59,8 @@ class ManagerProvider : ContentProvider() {
                 putBoolean("voice",WakeService.running)
                 putString("micSaved",p.getString(WakeFrontEndProfile.KEY,"default"))
                 putString("micPath",WakeService.micPath)
+                putBoolean("aecAdvertised",runCatching{android.media.audiofx.AcousticEchoCanceler.isAvailable()}.getOrDefault(false))
+                putBoolean("aecAttached",false)
                 putInt("micFrames",WakeService.micFrames)
                 putBoolean("micPairDifferent",WakeService.micPairEvidence)
                 putString("micProcessProbe",p.getString(SideProcessMicCheck.PREF,"not_run"))

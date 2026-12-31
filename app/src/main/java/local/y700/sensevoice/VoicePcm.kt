@@ -73,4 +73,17 @@ internal object VoicePcmCodec{
         }
         return VoicePcm(rate,1,16,buf.array())
     }
+    /** Brief success sound distinct from both recognition beeps. */
+    fun successCue():VoicePcm{
+        val hz=24000
+        val b=ByteBuffer.allocate(hz*80/1000*2).order(ByteOrder.LITTLE_ENDIAN)
+        for(i in 0 until b.capacity()/2){
+            val t=i.toDouble()/hz
+            val envelope=minOf(1.0,t/0.012,(0.08-t)/0.04).coerceAtLeast(0.0)
+            val x=(sin(2*PI*440*t)+0.6*sin(2*PI*660*t))*2900*envelope
+            b.putShort(x.toInt().toShort())
+        }
+        return VoicePcm(hz,1,16,b.array())
+    }
+
 }

@@ -17,13 +17,13 @@ internal class VoiceCues(context:Context){
     private val worker=Executors.newSingleThreadExecutor()
     @Volatile private var pending:CountDownLatch?=null
     @Volatile private var closed=false
-    @Synchronized private fun play(start:Boolean,duration:Int,alive:()->Boolean={true},complete:()->Unit={}){
+    @Synchronized private fun play(start:Boolean,duration:Int,alive:()->Boolean={true},complete:()->Unit={},success:Boolean=false){
         if(closed){complete();return}
         val done=CountDownLatch(1);pending=done
         try{worker.execute{
-            val phase=if(start)"ready" else "end"
+            val phase=if(success)"success" else if(start)"ready" else "end"
             try{
-                val ok=output.playCue(VoicePcmCodec.cue(start,duration)){!closed&&alive()}
+                val ok=output.playCue(if(success)VoicePcmCodec.successCue() else VoicePcmCodec.cue(start,duration)){!closed&&alive()}
                 Log.i("Y700VoiceCue","phase="+phase+" played="+ok)
             }catch(e:Exception){Log.w("Y700VoiceCue","phase="+phase+" failure="+e.javaClass.simpleName)}
             finally{done.countDown();complete()}
@@ -31,13 +31,15 @@ internal class VoiceCues(context:Context){
     }
     fun start(alive:()->Boolean={true},complete:()->Unit={}){play(true,START_MS,alive,complete)}
     fun end(){play(false,END_MS)}
+    fun success(alive:()->Boolean){play(false,80,alive,success=true);awaitQuiet()}
     fun awaitQuiet(){
         pending?.await(3,TimeUnit.SECONDS)
         if(!closed)Thread.sleep(QUIET_MS)
     }
-    fun speak(pcm:VoicePcm,alive:()->Boolean):Boolean{
+    fun speak(pcm:VoicePcm,alive:()->Boolean):Boolean=speak(pcm,1f,alive)
+    fun speak(pcm:VoicePcm,volume:Float,alive:()->Boolean):Boolean{
         awaitQuiet()
-        return output.play(pcm){!closed&&alive()}
+        return output.play(pcm,volume){!closed&&alive()}
     }
     @Synchronized fun close(){
         closed=true;output.close();pending?.countDown();worker.shutdownNow()

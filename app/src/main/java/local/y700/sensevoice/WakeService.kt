@@ -63,6 +63,13 @@ class WakeService:Service(){
     @Volatile private var cachedAuth:String?=null
     override fun onBind(i:Intent?)=null
     private var box:BoxBridge?=null
+    @Volatile private var roomNoiseDb=-56
+    private data class ReplyWake(val detector:LocalWakeDetector,val phrase:String,val manual:Float)
+    private data class WakeInterrupt(val start:WakePcmStart?)
+    @Volatile private var replyWake:ReplyWake?=null
+    private val spokenInterrupt=AtomicReference<WakeInterrupt?>(null)
+    private fun feature(key:String)=prefs(this).getBoolean(key,true)
+    private fun aliveReply()=alive.get()&&spokenInterrupt.get()==null
     override fun onCreate(){
         super.onCreate()
         // During the supervised cold probe do not initialize speech/TTS/Box at all.
@@ -202,8 +209,8 @@ class WakeService:Service(){
         try{r?.release()}catch(_:Exception){}
     }
     private val lookahead=java.util.concurrent.Executors.newSingleThreadScheduledExecutor()
-    private fun initialListen(retries:Int,test:Boolean):String{
-        if(test)return listen(retries)
+    private fun initialListen(retries:Int,test:Boolean,start:WakePcmStart?=null):String{
+        if(test)return listen(retries,start)
         melon.clearPreview()
         val areas=cachedAreas.flatMap{listOf(it.name)+it.aliases}
         val musicEnabled=MelonController.enabled(this)
@@ -212,7 +219,7 @@ class WakeService:Service(){
         val used=AtomicBoolean(false)
         var pending:java.util.concurrent.Future<*>?=null
         try{
-            return listen(retries){raw->
+            return listen(retries,start){raw->
                 if(!open.get()||used.get()||!alive.get())return@listen
                 pending?.cancel(false)
                 pending=lookahead.schedule(Runnable{
@@ -229,10 +236,10 @@ class WakeService:Service(){
             }
         }finally{synchronized(open){open.set(false)};pending?.cancel(false)}
     }
-    private fun listen(retries:Int,partial:((String)->Unit)?=null):String{
+    private fun listen(retries:Int,start:WakePcmStart?=null,partial:((String)->Unit)?=null):String{
         check(alive.get()){"취소됨"}
         screenWake.begin()
-        val text=try{google.recognize(VoiceRetry.silenceTimeout(retries),partial){alive.get()}.trim()}catch(e:NoSpeechVoice){
+        val text=try{google.recognize(VoiceRetry.silenceTimeout(retries),partial,start){alive.get()}.trim()}catch(e:NoSpeechVoice){
             if(VoiceRetry.cancelOnSilence(retries))throw SilentCancelVoice()
             throw e
         }
@@ -241,7 +248,7 @@ class WakeService:Service(){
         if(!text.any{it.isLetterOrDigit()})throw RetryableVoice("음성을 인식하지 못했습니다.")
         return text
     }
-    private fun handleCommand(test:Boolean){
+    private fun handleCommand(test:Boolean,start:WakePcmStart?=null,managedMedia:Boolean=false){
         val videoOrigin=if(!test)VideoReturn.foreground(this) else null
         val origin=remoteUrl(prefs(this).getString("remote_url",DEFAULT_HA_URL)?:"")
         val token=origin?.let{AuthVault.get(this,it)}
@@ -257,7 +264,16 @@ class WakeService:Service(){
         report("구글 음성인식 시작")
         var retries=0
         var silentCancel=false
-        if(!test)melon.beginVoice()
+        if(!test&&!managedMedia)melon.beginVoice()
+        var opening=start
+        var nextFollow:LightFollowUp?=null
+        var followTurns=0
+        fun visibleReply(outcome:AssistOutcome,lightOnly:Boolean){
+            voiceWindow.answer(outcome.reply,!outcome.success)
+            if(!test&&outcome.success&&lightOnly&&feature(WakeFeatures.SIMPLE_CUE)&&
+                android.provider.Settings.canDrawOverlays(this))cues.success{alive.get()}
+            else speak(outcome.reply,allowBarge=!test)
+        }
         // A shared budget for initial command, failed device selections and re-recognition.
         fun retry(reason:String):Boolean{
             if(!alive.get())return false
@@ -274,7 +290,27 @@ class WakeService:Service(){
             while(alive.get()){
                 try{
                     val t=SystemClock.elapsedRealtime()
-                    val text=initialListen(retries,test)
+                    val follow=nextFollow.also{nextFollow=null}
+                    val text=if(follow!=null){
+                        val targets=runCatching{future?.get(2,TimeUnit.SECONDS)}.getOrNull()?:return
+                        screenWake.begin()
+                        try{google.recognize(LightFollowUpGrammar.WAIT_MS,follow={raw->
+                            LightFollowUpGrammar.resolve(raw,follow,targets)
+                        }){aliveReply()}}catch(_:RetryableVoice){return}
+                    }else{
+                        val captured=opening.also{opening=null}
+                        var seamless=captured!=null
+                        val spoken=try{initialListen(retries,test,captured)}
+                        catch(e:NoSpeechVoice){
+                            if(captured==null)throw e
+                            // No action was dispatched. This is a fresh ready-chime
+                            // turn, not a retry of the captured PCM or an API command.
+                            seamless=false
+                            initialListen(retries,test)
+                        }
+                        if(!test&&feature(WakeFeatures.STATS))WakeLocalStats.command(seamless)
+                        spoken
+                    }
                     voiceWindow.recognized(text,SystemClock.elapsedRealtime()-t,test)
                     val video=YouTubeRouter.parse(text)
                     if(video!=null){
@@ -287,7 +323,7 @@ class WakeService:Service(){
                             melon.yieldToVideo()
                         }
                         FrameService.voiceDestination(reply.destination)
-                        if(alive.get()){voiceWindow.answer(reply.text,!reply.ok);speak(reply.text)}
+                        if(alive.get()){voiceWindow.answer(reply.text,!reply.ok);speak(reply.text,allowBarge=!test&&reply.ok)}
                         return
                     }
                     val roomNames=cachedAreas.flatMap{listOf(it.name)+it.aliases}
@@ -316,7 +352,7 @@ class WakeService:Service(){
                         }){alive.get()}
                         if(choiceEnded)return
                         FrameService.voiceDestination(reply.destination)
-                        if(alive.get()){voiceWindow.answer(reply.text,!reply.ok);speak(reply.text)}
+                        if(alive.get()){voiceWindow.answer(reply.text,!reply.ok);speak(reply.text,allowBarge=!test&&reply.ok)}
                         return
                     }
                     val info=if(prefs(this).getBoolean("voice_groq_enabled",true)&&GroqKeyVault.configured(this))
@@ -347,7 +383,7 @@ class WakeService:Service(){
                         if(plan!=null){
                             if(plan.ids.isEmpty())throw RetryableVoice("해당 구역에 제어할 기기가 없습니다.")
                             val reply=if(test) AssistOutcome(plan.label+" "+plan.ids.size+"개 · 시험 모드",true,false) else sendGroup(plan)
-                            if(alive.get()){voiceWindow.answer(reply.reply,!reply.success);speak(reply.reply)}
+                            if(alive.get())visibleReply(reply,plan.ids.isNotEmpty()&&plan.ids.all{it.startsWith("light.")})
                             return
                         }
                         val areaCommand=AreaControl.parse(text)
@@ -385,7 +421,13 @@ class WakeService:Service(){
                                     voiceWindow.answer(msg,true);speak(msg);return
                                 }
                                 val outcome=sendAreaLights(selected,ids,areaCommand.turnOn)
-                                if(alive.get()){voiceWindow.answer(outcome.reply,!outcome.success);speak(outcome.reply)}
+                                if(alive.get())visibleReply(outcome,true)
+                                if(outcome.success&&aliveReply()&&feature(WakeFeatures.FOLLOW)&&followTurns<LightFollowUpGrammar.MAX_TURNS){
+                                    followTurns++
+                                    retries=0
+                                    nextFollow=LightFollowUp(selected.name,areaCommand.turnOn)
+                                    continue
+                                }
                                 return
                             }
                         }
@@ -439,8 +481,7 @@ class WakeService:Service(){
                         if(!retry(result.reply))return
                         continue
                     }
-                    voiceWindow.answer(result.reply,!result.success)
-                    speak(result.reply)
+                    visibleReply(result,direct?.ids?.all{it.startsWith("light.")}==true)
                     return
                 }catch(e:RetryableVoice){
                     if(!retry(e.message?:"음성을 인식하지 못했습니다."))return
@@ -458,7 +499,13 @@ class WakeService:Service(){
                 val reason=if(e is UncertainCommand)e.message!! else e.message?.take(120)?:"음성 처리 실패"
                 voiceWindow.answer(reason,true);speak(reason)
             }
-        }finally{melon.clearPreview();if(future?.isDone==false){catalog.cancel();future.cancel(true)};if(!test)melon.finishVoice();voiceWindow.finish(immediate=silentCancel);screenWake.finish()}
+        }finally{
+            opening?.close()
+            melon.clearPreview()
+            if(future?.isDone==false){catalog.cancel();future.cancel(true)}
+            if(!test&&!managedMedia)melon.finishVoice()
+            voiceWindow.finish(immediate=silentCancel);screenWake.finish()
+        }
     }
     private fun beginSpeechAction():Boolean=synchronized(wakeActionLock){
         if(micTrial.get()!=null||speechBusy)false else {speechBusy=true;true}
@@ -711,7 +758,10 @@ class WakeService:Service(){
                 var nextCheck=0L
                 var nextMeter=0L
                 var routeBlockedAt:Long?=null
-                while(current()){
+                val ambient=WakeAmbient()
+                val adaptive=trial==null&&feature(WakeFeatures.ADAPTIVE)
+                val lead=if(trial==null&&input!=null&&feature(WakeFeatures.SEAMLESS)&&google.canAcceptHandoff())WakeLead() else null
+                try{while(current()){
                     try{if(input!=null)input.read(front.input) else readFull(requireNotNull(record),front.input)}catch(_:Exception){
                         if(!current())return false
                         throw WakeRouteFailure(WakeRouteIssue.READ_FAILURE)
@@ -769,27 +819,91 @@ class WakeService:Service(){
                             " valid_frames="+stableFrames+" signal_seen="+presence.signalSeen+" input_hz="+route.sampleRate)
                     }
                     if(trial!=null){trial.channel[0].observe(front.output);trial.addFrames(front.output.size)}
-                    level.apply(front.output,gain,front.speechProb,front.snrTenths)
+                    val rms=ambient.rms(front.output)
+                    val voiced=level.apply(front.output,gain,front.speechProb,front.snrTenths)
+                    ambient.observe(rms,voiced)
+                    lead?.append(front.output)
+                    if(adaptive)ambient.adapt(front.output,voiced)
                     val candidate=detector.detect(front.output)
                     if(front.decide(candidate)){
-                        if(trial==null&&current())return true
+                        if(trial==null&&current()){
+                            roomNoiseDb=ambient.noiseDb()
+                            if(feature(WakeFeatures.STATS))WakeLocalStats.wake(ambient.signalDb(),roomNoiseDb,false)
+                            if(lead!=null&&input!=null){
+                                val seed=runCatching{captureSuffix(input,front,level,gain,ambient,lead,::current)}.getOrNull()
+                                if(seed!=null&&current()){
+                                    // Hand ownership of the existing native capture to the first command;
+                                    // no close/rebind gap and only one microphone consumer.
+                                    stereo=null
+                                    val start=WakePcmStart(input,front,level,{input.close()},phrase,seed)
+                                    dispatchConfirmedWake(detector,phrase,start,true)
+                                    return false
+                                }
+                                seed?.forEach{it.fill(0)}
+                            }
+                            return true
+                        }
                         trial?.channel?.get(0)?.hit(now)
                         detector.reset()
                     }
                     if(trial!=null&&now>=nextMeter){updateMicTrialDisplay(trial,phrase,now,front.channel);nextMeter=now+600L}
-                }
+                }}finally{lead?.clear()}
                 return false
             }finally{stereo?.close();releaseRecorder()}
         }
     }
-    private fun dispatchConfirmedWake(detector:LocalWakeDetector){
+    private fun captureSuffix(input:StereoInput,front:WakeFrontEnd,level:FarFieldGain,manual:Float,
+        ambient:WakeAmbient,lead:WakeLead,active:()->Boolean):List<ShortArray>?{
+        val seed=lead.take().toMutableList()
+        val gate=WakeSuffixGate()
+        var keep=false
+        try{
+            repeat(WakeSuffixGate.MAX_FRAMES){
+                if(!active())return null
+                input.read(front.input)
+                front.advance()
+                if(front.spatialDegraded)return null
+                val rms=ambient.rms(front.output)
+                val voiced=level.apply(front.output,manual,front.speechProb,front.snrTenths)
+                seed.add(front.output.copyOf())
+                if(gate.push(ambient.vad(voiced,rms,front.speechProb,front.snrTenths))){
+                    keep=true
+                    return seed
+                }
+            }
+            return null
+        }finally{if(!keep)seed.forEach{it.fill(0)}}
+    }
+    private fun dispatchConfirmedWake(detector:LocalWakeDetector,phrase:String,start:WakePcmStart?=null,beam:Boolean=false){
         detector.reset()
-        if(!alive.get()||speechTestRequest.get()||!beginSpeechAction())return
+        if(!alive.get()||speechTestRequest.get()||!beginSpeechAction()){start?.close();return}
+        val test=prefs(this).getBoolean("wake_test_only",true)
         micStatus="명령 처리 중"
         FrameService.voiceBegin()
-        try{handleCommand(prefs(this).getBoolean("wake_test_only",true))}
-        finally{speechBusy=false;FrameService.voiceFinish()}
-        if(alive.get()){Thread.sleep(250);detector.reset()}
+        var next=start
+        try{
+            if(!test)melon.beginVoice()
+            repeat(3){
+                if(!alive.get())return@repeat
+                replyWake=if(!test&&beam&&feature(WakeFeatures.BARGE))
+                    ReplyWake(detector,phrase,WakeTuning.gain(prefs(this).getInt(WakeTuning.GAIN,0))) else null
+                spokenInterrupt.set(null)
+                val used=next.also{next=null}
+                try{handleCommand(test,used,true)}finally{used?.close();replyWake=null}
+                val interruption=spokenInterrupt.getAndSet(null)?:return
+                next=interruption.start
+                detector.reset()
+            }
+        }finally{
+            next?.close()
+            spokenInterrupt.getAndSet(null)?.start?.close()
+            replyWake=null
+            try{if(!test)melon.finishVoice()}
+            finally{
+                speechBusy=false;FrameService.voiceFinish()
+                if(alive.get()){Thread.sleep(250);detector.reset()}
+            }
+        }
     }
     private fun loop(once:Boolean,test:Boolean,kwsOnly:Boolean=false,speechOnly:Boolean=false){
         var failed=false
@@ -908,7 +1022,7 @@ class WakeService:Service(){
                             runCatching{activeDetector.close()};detector=null;loaded=-1
                         }else activeDetector.reset()
                         if(kwsOnly&&micTrial.get()==null)break
-                    }else if(hit)dispatchConfirmedWake(activeDetector)
+                    }else if(hit)dispatchConfirmedWake(activeDetector,callName,beam=requestedFrontEnd==WakeFrontEndProfile.BEAMFORM)
                     continue
                 }
                 val chunk=ShortArray(if(nabu)160 else 320)
@@ -921,6 +1035,7 @@ class WakeService:Service(){
                 var nextMeter=0L
                 var nextRouteCheck=0L
                 var otherDetector:LocalWakeDetector?=null
+                val ambient=WakeAmbient()
                 try{
                     if(stereo)otherDetector=openWakeDetector(nabu,callName,sensitivity,hadHelper,strict=true)
                     if(openedTrial!=null)activeDetector.reset()
@@ -957,8 +1072,10 @@ class WakeService:Service(){
                             openedTrial.channel[0].observe(chunk)
                             openedTrial.addFrames(chunk.size)
                         }
+                        val rms=if(openedTrial==null)ambient.rms(chunk) else 0.0
                         for(i in chunk.indices)chunk[i]=WakeTuning.sample(chunk[i],gain)
                         val hit=activeDetector.detect(chunk)
+                        if(openedTrial==null)ambient.observe(rms,hit||rms>130.0)
                         if(micTrial.get()!==openedTrial)break
                         if(openedTrial!=null){
                             if(hit){openedTrial.channel[0].hit(now);activeDetector.reset()}
@@ -970,7 +1087,11 @@ class WakeService:Service(){
                                     ((detector2 as? AriyaWakeDetector)?.hasHelper==true)==hadHelper){"채널 간 호출어 모델 상태가 달라졌습니다."}
                             }
                             if(now>=nextMeter){updateMicTrialDisplay(openedTrial,callName,now);nextMeter=now+600}
-                        }else if(hit){normalHit=true;break}
+                        }else if(hit){
+                            roomNoiseDb=ambient.noiseDb()
+                            if(feature(WakeFeatures.STATS))WakeLocalStats.wake(ambient.signalDb(),roomNoiseDb,false)
+                            normalHit=true;break
+                        }
                     }
                 }catch(e:Exception){
                     if(openedTrial==null)throw e
@@ -992,7 +1113,7 @@ class WakeService:Service(){
                     continue
                 }
                 if(!normalHit||kwsOnly||micTrial.get()!=null){activeDetector.reset();continue}
-                dispatchConfirmedWake(activeDetector)
+                dispatchConfirmedWake(activeDetector,callName)
             }
             if(kwsOnly)testMicPercent=0
         }catch(e:Exception){if(alive.get()){failed=true;report("호출어 오류: "+(e.message?:"실행 실패"));if(kwsOnly||micTrial.get()!=null)testStatus=status}}
@@ -1056,33 +1177,40 @@ class WakeService:Service(){
         val failed=AtomicBoolean(false)
         try{
             val reply=information.answer(info,text,{part,display->
-                if(alive.get()){
+                if(aliveReply()){
                     sent=true
                     voiceWindow.answer(display,false,information=true)
                     if(ttsReady)synth.execute {
                         try{
-                            if(remaining>0&&alive.get()&&!failed.get()){
+                            if(remaining>0&&aliveReply()&&!failed.get()){
                                 val pcm=synthesizePart(part).limitedToMillis(remaining)
                                 remaining-=(pcm.frames*1000L+pcm.rate-1)/pcm.rate
                                 player.execute {
-                                    if(alive.get()&&!failed.get()){
+                                    if(aliveReply()&&!failed.get()){
                                         if(first.getAndSet(false))android.util.Log.i("Y700Info","first_pcm_ms="+(SystemClock.elapsedRealtime()-start))
-                                        if(!runCatching{cues.speak(pcm){alive.get()}}.getOrDefault(false))failed.set(true)
+                                        if(!runCatching{playReply(pcm,part,true)}.getOrDefault(false))failed.set(true)
                                     }
                                 }
                             }
                         }catch(_:Exception){failed.set(true)}
                     }
                 }
-            }){alive.get()}
-            if(!alive.get())return
-            if(!sent){speak(reply.text,infoError=!reply.ok);return}
+            }){aliveReply()}
+            if(!aliveReply())return
+            if(!sent){speak(reply.text,infoError=!reply.ok,allowBarge=reply.ok);return}
             voiceWindow.answer(reply.text,!reply.ok,information=true)
+            fun drain(pool:java.util.concurrent.ExecutorService,timeout:Long){
+                val until=SystemClock.elapsedRealtime()+timeout
+                while(aliveReply()&&!pool.awaitTermination(100,TimeUnit.MILLISECONDS)){
+                    if(SystemClock.elapsedRealtime()>=until){failed.set(true);return}
+                }
+            }
             synth.shutdown()
-            if(!synth.awaitTermination(34,TimeUnit.SECONDS))failed.set(true)
+            drain(synth,34000)
+            if(!aliveReply())return
             player.shutdown()
-            if(!player.awaitTermination(35,TimeUnit.SECONDS))failed.set(true)
-            if(failed.get())report("음성 합성 또는 재생 실패")
+            drain(player,35000)
+            if(failed.get()&&aliveReply())report("음성 합성 또는 재생 실패")
         }finally{
             synth.shutdownNow();player.shutdownNow()
         }
@@ -1094,7 +1222,74 @@ class WakeService:Service(){
             return VoicePcmCodec.wave(temp.readBytes())
         }finally{temp.delete()}
     }
-    private fun speak(text:String,infoError:Boolean?=null){
+    private fun playReply(pcm:VoicePcm,text:String,allowBarge:Boolean):Boolean{
+        val volume=WakeReplyVolume.level(feature(WakeFeatures.VOICE_VOLUME),
+            java.time.LocalTime.now().hour,roomNoiseDb)
+        val wake=replyWake
+        val phrase=wake?.phrase?.let{NameMatcher.norm(it)}.orEmpty()
+        if(!allowBarge||wake==null||phrase.isEmpty()||NameMatcher.norm(text).contains(phrase)||
+            pcm.frames*1000L/pcm.rate<720||!aliveReply())return cues.speak(pcm,volume){aliveReply()}
+        // Local-only monitoring. Never start a SpeechRecognizer while speaking;
+        // it starts only after the local detector confirms another explicit wake.
+        // Suppress monitoring if the response itself contains the wake phrase.
+        cues.awaitQuiet()
+        val state=java.util.concurrent.atomic.AtomicInteger(0)  // listen, wake hit, closed
+        val worker=Thread({
+            var input:StereoInput?=null
+            var front:WakeFrontEnd?=null
+            val lead=WakeLead()
+            try{
+                val capture=StereoInput.open(this)?:return@Thread
+                input=capture
+                val afe=WakeFrontEnd(WakeFrontEndProfile.BEAMFORM)
+                front=afe
+                val gain=FarFieldGain()
+                val ambient=WakeAmbient()
+                synchronized(wake.detector){if(state.get()==0)wake.detector.reset()}
+                var warmup=4
+                while(alive.get()&&state.get()==0){
+                    capture.read(afe.input)
+                    if(!alive.get()||state.get()!=0)break
+                    afe.advance()
+                    if(afe.spatialDegraded)break
+                    val rms=ambient.rms(afe.output)
+                    val voice=gain.apply(afe.output,wake.manual,afe.speechProb,afe.snrTenths)
+                    ambient.observe(rms,voice)
+                    lead.append(afe.output)
+                    if(warmup>0){warmup--;continue}
+                    val hit=synchronized(wake.detector){
+                        state.get()==0&&afe.decide(wake.detector.detect(afe.output))
+                    }
+                    if(!hit||!state.compareAndSet(0,1))continue
+                    roomNoiseDb=ambient.noiseDb()
+                    if(feature(WakeFeatures.STATS))WakeLocalStats.wake(ambient.signalDb(),roomNoiseDb,true)
+                    val seed=if(feature(WakeFeatures.SEAMLESS)&&google.canAcceptHandoff())
+                        runCatching{captureSuffix(capture,afe,gain,wake.manual,ambient,lead){alive.get()&&state.get()==1}}.getOrNull()
+                        else null
+                    val handoff=if(seed==null)null else WakePcmStart(capture,afe,gain,
+                        {try{capture.close()}finally{afe.close()}},wake.phrase,seed)
+                    if(handoff!=null){input=null;front=null}
+                    if(alive.get()&&state.get()==1&&spokenInterrupt.compareAndSet(null,WakeInterrupt(handoff))){
+                        voiceWindow.stage("호출어 다시 감지")
+                        information.cancelAnswer()
+                    }else handoff?.close()
+                    return@Thread
+                }
+            }catch(_:Exception){}catch(_:LinkageError){}
+            finally{lead.clear();runCatching{input?.close()};runCatching{front?.close()}}
+        },"reply-wake-only")
+        worker.isDaemon=true
+        worker.start()
+        val played:Boolean
+        try{played=cues.speak(pcm,volume){aliveReply()&&state.get()==0}}
+        finally{
+            if(state.compareAndSet(0,2))worker.interrupt()
+            worker.join(if(state.get()==1)1250 else 700)
+            if(worker.isAlive){state.set(2);worker.interrupt()}
+        }
+        return played||state.get()==1||spokenInterrupt.get()!=null
+    }
+    private fun speak(text:String,infoError:Boolean?=null,allowBarge:Boolean=false){
         var display=text
         if(infoError!=null)voiceWindow.answer(display,infoError,information=true)
         if(!ttsReady||!alive.get()){report("응답 완료 · 한국어 오프라인 TTS 없음");return}
@@ -1116,7 +1311,7 @@ class WakeService:Service(){
                     return@repeat
                 }
                 val output=if(infoError!=null)pcm.limitedToMillis(InfoAnswerLimit.TTS_MS) else pcm
-                if(!cues.speak(output){alive.get()}&&alive.get())report(RoutedVoiceAudio.lastRoute)
+                if(!playReply(output,display,allowBarge)&&aliveReply())report(RoutedVoiceAudio.lastRoute)
                 return
             }
         }catch(e:InterruptedException){Thread.currentThread().interrupt()}
@@ -1126,6 +1321,7 @@ class WakeService:Service(){
     override fun onDestroy(){
         box?.close();box=null
         alive.set(false);running=false;request?.cancel();catalog.cancel()
+        spokenInterrupt.getAndSet(null)?.start?.close()
         if(::google.isInitialized)google.cancel()
         MelonThemeQueue.clear()
         if(::melon.isInitialized)melon.close()

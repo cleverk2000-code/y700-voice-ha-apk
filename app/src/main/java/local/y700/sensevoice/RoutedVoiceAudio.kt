@@ -49,8 +49,9 @@ internal class RoutedVoiceAudio(context:Context){
         }
     }
     /** Prime with silent PCM and verify the actual route before sending any audible samples. */
-    @Synchronized fun play(pcm:VoicePcm,alive:()->Boolean={true}):Boolean=playTrack(pcm,alive,mode(c),VoiceTtsOptions.pitch(c))
-    private fun playTrack(source:VoicePcm,alive:()->Boolean,mode:String,pitch:Int):Boolean{
+    @Synchronized fun play(pcm:VoicePcm,alive:()->Boolean={true}):Boolean=play(pcm,1f,alive)
+    @Synchronized fun play(pcm:VoicePcm,volume:Float,alive:()->Boolean):Boolean=playTrack(pcm,alive,mode(c),VoiceTtsOptions.pitch(c),volume)
+    private fun playTrack(source:VoicePcm,alive:()->Boolean,mode:String,pitch:Int,volume:Float=1f):Boolean{
         if(closed||!alive())return false
         var track:AudioTrack?=null
         fun active()=!closed&&alive()&&!Thread.currentThread().isInterrupted
@@ -86,6 +87,7 @@ internal class RoutedVoiceAudio(context:Context){
                 }
                 return off==data.size&&active()
             }
+            a.setVolume(volume.coerceIn(0f,1f))
             a.play()
             // Speech pitch is independent of the engine synthesis rate. Keep cues at 100%.
             if(pitch!=100){

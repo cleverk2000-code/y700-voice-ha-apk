@@ -38,6 +38,7 @@ class DirectVoiceActivity:Activity(){
     private fun stateColor(on:Boolean)=if(on)Color.rgb(121,223,172) else muted
     private lateinit var testMode:CheckBox
     private lateinit var voiceTestStatus:TextView
+    private lateinit var voiceStats:TextView
     private lateinit var voiceTestMeter:ProgressBar
     private lateinit var voiceTestSecondMeter:ProgressBar
     private var preview:VoiceWindow?=null
@@ -59,6 +60,7 @@ class DirectVoiceActivity:Activity(){
             (if(!MotionService.running&&prefs(this@DirectVoiceActivity).getBoolean(MotionLogic.ENABLED,false))" · 모션 켜짐, 대기 안 됨" else "")
         motionStatus.setTextColor(stateColor(MotionService.running&&MotionService.status=="움직임 감지 중"))
         voiceTestStatus.text=WakeService.testStatus
+        voiceStats.text=if(prefs(this@DirectVoiceActivity).getBoolean(WakeFeatures.STATS,true))WakeLocalStats.summary else "통계 기록 꺼짐"
         voiceTestMeter.progress=WakeService.testMicPercent
         val second=WakeService.testMicSecondPercent
         voiceTestSecondMeter.visibility=if(second==null)View.GONE else View.VISIBLE
@@ -393,7 +395,30 @@ class DirectVoiceActivity:Activity(){
         }
         tune(WakeTuning.SENSITIVITY,"호출어 민감도",0,100,50,"%")
         tune(WakeTuning.GAIN,"호출어 마이크 게인",-6,12,0," dB")
-        label("민감도가 높으면 더 쉽게 반응하지만 오감지가 늘 수 있습니다. 게인은 호출어 감지에만 적용됩니다. Google 명령 인식의 마이크 입력은 Google이 관리합니다.")
+        label("민감도가 높으면 더 쉽게 반응하지만 오감지가 늘 수 있습니다. 스테레오 빔포밍 사용 시 Google 명령에도 같은 전처리 PCM을 전달합니다.")
+        section("이어 말하기와 응답")
+        fun voiceOption(key:String,title:String){
+            target.addView(Switch(this).apply{
+                text=title;setTextColor(fg);isChecked=p.getBoolean(key,true)
+                setOnCheckedChangeListener{_,on->
+                    p.edit().putBoolean(key,on).apply()
+                    if(key==WakeFeatures.STATS&&!on)WakeLocalStats.clear()
+                }
+            })
+        }
+        voiceOption(WakeFeatures.SEAMLESS,"호출어에 바로 이어 말하기")
+        label("‘아리야, 거실 불 켜 줘’는 끝 알림음만, 호출어 뒤 잠깐 기다리면 기존 준비 알림음도 나옵니다. 지원되는 스테레오 Google 입력에서 작동합니다.")
+        voiceOption(WakeFeatures.ADAPTIVE,"주변 소음에 맞춰 호출 감도 보정")
+        voiceOption(WakeFeatures.BARGE,"응답 중 호출어로 끼어들기")
+        voiceOption(WakeFeatures.FOLLOW,"방 조명 짧은 추가 명령 받기")
+        label("‘거실 조명 켜 줘’가 성공한 뒤 잠깐 ‘안방도’, ‘다시 꺼 줘’를 받습니다. 두 번까지만, 정확한 구역에 적용합니다.")
+        voiceOption(WakeFeatures.VOICE_VOLUME,"야간·주변 소음에 맞춰 응답 음량 조절")
+        voiceOption(WakeFeatures.MEDIA_DUCK,"음악은 멈추기보다 잠시 소리 줄이기")
+        label("음원이 앱의 오디오 포커스에 응답할 때만 소리가 줄어듭니다. 멜론 원음을 녹음하지 않습니다.")
+        voiceOption(WakeFeatures.SIMPLE_CUE,"확인된 조명 제어는 짧은 효과음")
+        voiceOption(WakeFeatures.STATS,"로컬 호출 통계")
+        voiceStats=label(WakeLocalStats.summary)
+        label("현재 실행 중에만 개수와 신호 세기를 표시합니다. 거리는 측정하지 않으며 음성이나 대화를 저장하지 않습니다.")
         section("음성 인식 시험")
         label("시험용 입력은 위에서 적용한 수음 방식을 변경하지 않습니다.")
         voiceTestStatus=label(WakeService.testStatus,16f)
@@ -835,7 +860,7 @@ class DirectVoiceActivity:Activity(){
         button("알림 접근 권한 허용 · 멜론 미디어 세션"){
             try{startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))}catch(_:Exception){toast("알림 접근 설정을 열 수 없습니다.")}
         }
-        toggle(MelonController.DUCK,"음성 인식 및 응답 중 음악 일시정지")
+        toggle(MelonController.DUCK,"음성 인식 및 응답 중 음악 소리 줄이기 또는 일시정지")
         section("곡 정보와 가사")
         toggle(MelonController.OVERLAY,"재생 중 우측 상단 앨범 · 곡명 · 가수 표시")
         transparency(MelonController.TRANSPARENCY,"음악 · 외부 가사 공통 배경 투명도")

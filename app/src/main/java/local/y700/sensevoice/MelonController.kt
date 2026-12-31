@@ -5,6 +5,8 @@ import android.app.PendingIntent
 import android.content.*
 import android.graphics.Bitmap
 import android.media.AudioManager
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
 import android.media.MediaMetadata
 import android.media.session.*
 import android.net.Uri
@@ -67,10 +69,29 @@ internal class MelonController(private val c:Context){
     private var paused:MediaController?=null
     private var pausedId:String?=null
     private var suppressResume=false
+    @Volatile private var audioFocus:AudioFocusRequest?=null
+    @Synchronized private fun releaseDuck(){
+        val request=audioFocus?:return
+        audioFocus=null
+        runCatching{c.getSystemService(AudioManager::class.java).abandonAudioFocusRequest(request)}
+    }
+    @Synchronized private fun requestDuck():Boolean{
+        val am=c.getSystemService(AudioManager::class.java)?:return false
+        if(!am.isMusicActive)return false
+        return runCatching{
+            val request=AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+                .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
+                .setOnAudioFocusChangeListener({},Handler(Looper.getMainLooper())).build()
+            if(am.requestAudioFocus(request)==AudioManager.AUDIOFOCUS_REQUEST_GRANTED){audioFocus=request;true}else false
+        }.getOrDefault(false)
+    }
     fun beginVoice(){
         MelonThemeQueue.beginVoice()
         suppressResume=false;paused=null;pausedId=null
-        if(!enabled(c)||!prefs(c).getBoolean(DUCK,true))return
+        if(!prefs(c).getBoolean(DUCK,true))return
+        if(prefs(c).getBoolean(WakeFeatures.MEDIA_DUCK,true)&&requestDuck())return
+        if(!enabled(c))return
         val s=session(c)?:return
         if(s.playbackState?.state==PlaybackState.STATE_PLAYING&&supports(s,PlaybackState.ACTION_PAUSE)){
             try{s.transportControls.pause();paused=s;pausedId=identity(s)}catch(_:Exception){}
@@ -86,6 +107,7 @@ internal class MelonController(private val c:Context){
         }
     }
     fun finishVoice(){
+        releaseDuck()
         val old=paused;paused=null
         if(!suppressResume&&old!=null&&session(c)?.sessionToken==old.sessionToken&&identity(old)==pausedId&&old.playbackState?.state==PlaybackState.STATE_PAUSED){
             try{old.transportControls.play()}catch(_:Exception){}
@@ -111,7 +133,7 @@ internal class MelonController(private val c:Context){
         p.future.cancel(true)
         return null
     }
-    fun close(){clearPreview();previewWorker.shutdownNow();http.dispatcher.cancelAll();http.connectionPool.evictAll();http.dispatcher.executorService.shutdown()}
+    fun close(){releaseDuck();clearPreview();previewWorker.shutdownNow();http.dispatcher.cancelAll();http.connectionPool.evictAll();http.dispatcher.executorService.shutdown()}
     private fun supports(s:MediaController,action:Long)=((s.playbackState?.actions?:0L) and action)!=0L
     private fun open(intent:Intent):Boolean=try{c.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));true}catch(_:Exception){false}
     private fun launch()=c.packageManager.getLaunchIntentForPackage(PACKAGE)?.let{open(it)}?:false

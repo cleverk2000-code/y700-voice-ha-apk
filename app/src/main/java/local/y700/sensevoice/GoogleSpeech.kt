@@ -51,6 +51,8 @@ internal class GoogleSpeech(private val context:Context,private val window:Voice
         val done=CountDownLatch(1)
         val finished=AtomicBoolean(false)
         val ended=AtomicBoolean(false)
+        val endPlayed=AtomicBoolean(false)
+        var quiet=false
         val readyCue=AtomicBoolean(false)
         @Volatile var text:String?=null
         @Volatile var failure:String?=null
@@ -59,7 +61,10 @@ internal class GoogleSpeech(private val context:Context,private val window:Voice
         var recognizer:SpeechRecognizer?=null
         var timeout:Runnable?=null
     }
-    private fun endCue(s:Session){if(s.ended.compareAndSet(false,true))cues.end()}
+    private fun endCue(s:Session){
+        s.ended.set(true)
+        if(s.endPlayed.compareAndSet(false,true))cues.end()
+    }
     private fun finish(s:Session,text:String?=null,error:String?=null,noSpeech:Boolean=false){
         if(!s.finished.compareAndSet(false,true))return
         s.text=text;s.failure=error;s.noSpeech=noSpeech
@@ -68,34 +73,51 @@ internal class GoogleSpeech(private val context:Context,private val window:Voice
         try{s.recognizer?.cancel()}catch(_:Exception){}
         try{s.recognizer?.destroy()}catch(_:Exception){}
         s.recognizer=null
-        if(error!="취소됨"&&!s.pcmError)endCue(s)
+        if(error!="취소됨"&&!s.pcmError&&(!s.quiet||text!=null))endCue(s)
         s.done.countDown()
     }
+    fun canAcceptHandoff()=android.os.Build.VERSION.SDK_INT>=33&&android.os.SystemClock.elapsedRealtime()>=directUntil
     fun cancel(){val s=current?:return;main.post{finish(s,error="취소됨")}}
-    fun recognize(silenceTimeoutMs:Long=0L,partial:((String)->Unit)?=null,alive:()->Boolean):String{
+    fun recognize(silenceTimeoutMs:Long=0L,partial:((String)->Unit)?=null,
+        start:WakePcmStart?=null,follow:((String)->String?)?=null,alive:()->Boolean):String{
+        if(start!=null){
+            // The captured utterance must never be resent to a new recognizer.
+            // If PCM ingress is rejected, the caller opens a fresh ready-chime turn.
+            try{return session(silenceTimeoutMs,partial,alive,true,start,follow)}
+            catch(_:PcmUnavailable){directUntil=android.os.SystemClock.elapsedRealtime()+60000;throw NoSpeechVoice("연속 음성 입력을 열지 못했습니다.")}
+            finally{start.close()}
+        }
         val p=prefs(context)
         val usePcm=android.os.Build.VERSION.SDK_INT>=33 &&
             android.os.SystemClock.elapsedRealtime()>=directUntil &&
             WakeFrontEndProfile.preference(p.getString(WakeFrontEndProfile.KEY,null),android.os.Build.MODEL)==WakeFrontEndProfile.BEAMFORM
         if(usePcm){
-            try{return session(silenceTimeoutMs,partial,alive,true)}
+            try{return session(silenceTimeoutMs,partial,alive,true,null,follow)}
             catch(_:PcmUnavailable){
                 directUntil=android.os.SystemClock.elapsedRealtime()+60000
                 android.util.Log.w("Y700PCM","PCM_DIRECT_FALLBACK")
             }
         }
-        return session(silenceTimeoutMs,partial,alive,false)
+        return session(silenceTimeoutMs,partial,alive,false,null,follow)
     }
     private class PcmUnavailable:Exception()
-    private fun session(silenceTimeoutMs:Long,partial:((String)->Unit)?,alive:()->Boolean,external:Boolean):String{
+    private fun session(silenceTimeoutMs:Long,partial:((String)->Unit)?,alive:()->Boolean,external:Boolean,
+        start:WakePcmStart?,follow:((String)->String?)?):String{
         check(alive()){"취소됨"}
         // Drain the previous end/TTS cue before activating the next microphone session.
-        cues.awaitQuiet()
+        if(start==null)cues.awaitQuiet()
         check(alive()){"취소됨"}
         lastAlternatives=emptyList()
-        val input=if(external)runCatching{StereoInput.open(context)}.getOrNull()?:throw PcmUnavailable() else null
-        val pipe=if(external)runCatching{CommandPcm()}.getOrNull()?:run{input?.close();throw PcmUnavailable()} else null
-        val s=Session();current=s
+        val input=if(external)start?.mic?:runCatching{StereoInput.open(context)}.getOrNull()?:throw PcmUnavailable() else null
+        fun closeMic(){if(start!=null)start.close() else input?.close()}
+        val pipe=if(external)runCatching{CommandPcm()}.getOrNull()?:run{closeMic();throw PcmUnavailable()} else null
+        val quietMode=start!=null||follow!=null
+        fun transformed(line:String):String?=when{
+            follow!=null->follow(line)
+            start!=null->WakeTranscript.command(line,start.phrase)
+            else->line.trim().takeIf{it.isNotEmpty()}
+        }
+        val s=Session().apply{this.quiet=quietMode;live=quietMode};current=s
         main.post{
             if(!alive()||s.finished.get()){finish(s,error="취소됨");return@post}
             try{
@@ -111,6 +133,11 @@ internal class GoogleSpeech(private val context:Context,private val window:Voice
                 r.setRecognitionListener(object:RecognitionListener{
                     override fun onReadyForSpeech(params:Bundle?){
                         if(s.finished.get()||!s.readyCue.compareAndSet(false,true))return
+                        if(quietMode){
+                            window.stage(if(start!=null)"이어 말하기 · 듣는 중…" else "추가 명령 대기…")
+                            s.silence?.ready()
+                            return
+                        }
                         window.stage("말씀하세요 · 구글 음성인식")
                         android.util.Log.i("Y700VoiceCue","recognizer_ready")
                         cues.start(alive={alive()&&!s.finished.get()&&!s.ended.get()}){
@@ -121,20 +148,28 @@ internal class GoogleSpeech(private val context:Context,private val window:Voice
                     override fun onBeginningOfSpeech(){if(!s.finished.get()){s.heard=true;s.silence?.stop();window.stage("듣는 중…")}}
                     override fun onRmsChanged(rmsdB:Float){}
                     override fun onBufferReceived(buffer:ByteArray?){}
-                    override fun onEndOfSpeech(){if(!s.finished.get()){window.stage("구글 음성인식 중…");endCue(s)}}
+                    override fun onEndOfSpeech(){if(!s.finished.get()){window.stage("구글 음성인식 중…");if(quietMode)s.ended.set(true) else endCue(s)}}
                     override fun onError(code:Int){
                         if(external&&!s.heard&&(code==SpeechRecognizer.ERROR_AUDIO||code==SpeechRecognizer.ERROR_CLIENT||
                             code==SpeechRecognizer.ERROR_RECOGNIZER_BUSY||pipe?.consumed==0))s.pcmError=true
-                        finish(s,error=errorMessage(code),noSpeech=noSpeechError(code,s.heard))
+                        finish(s,error=errorMessage(code),noSpeech=noSpeechError(code,s.heard)||
+                            (quietMode&&code in setOf(SpeechRecognizer.ERROR_NO_MATCH,SpeechRecognizer.ERROR_SPEECH_TIMEOUT)))
                     }
                     override fun onResults(results:Bundle?){
-                        val choices=results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION).orEmpty().map{it.trim()}.filter{it.isNotBlank()}.distinct().take(5)
+                        val raw=results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION).orEmpty()
+                        val first=raw.firstOrNull()?.let(::transformed)
+                        // Do not promote an unrelated alternative when the most likely
+                        // result is just the wake phrase or out-of-context follow-up.
+                        val choices=if(first==null)emptyList() else (listOf(first)+raw.drop(1).mapNotNull(::transformed)).distinct().take(5)
                         if(!s.finished.get())lastAlternatives=choices.drop(1)
                         val text=choices.firstOrNull()
-                        if(text.isNullOrBlank())finish(s,error="인식된 문장이 없습니다.",noSpeech=!s.heard) else finish(s,text=text)
+                        if(text.isNullOrBlank())finish(s,error="인식된 문장이 없습니다.",noSpeech=quietMode||!s.heard) else finish(s,text=text)
                     }
                     override fun onPartialResults(results:Bundle?){
-                        if(!s.finished.get())results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.takeIf{it.isNotBlank()}?.let{s.heard=true;s.silence?.stop();window.partial(it);partial?.invoke(it)}
+                        if(!s.finished.get())results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.takeIf{it.isNotBlank()}?.let{
+                            s.heard=true;s.silence?.stop()
+                            if(follow==null)transformed(it)?.let{value->window.partial(value);partial?.invoke(value)}
+                        }
                     }
                     override fun onEvent(eventType:Int,params:Bundle?){}
                 })
@@ -145,7 +180,7 @@ internal class GoogleSpeech(private val context:Context,private val window:Voice
                     .putExtra(RecognizerIntent.EXTRA_MAX_RESULTS,5)
                     .putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE,false)
                 pipe?.attach(intent)
-                s.timeout=Runnable{finish(s,error="음성인식 시간 초과",noSpeech=!s.heard)}.also{main.postDelayed(it,25000)}
+                s.timeout=Runnable{finish(s,error="음성인식 시간 초과",noSpeech=follow!=null||!s.heard)}.also{main.postDelayed(it,if(follow!=null)5200L else 25000L)}
                 r.startListening(intent)
                 s.sent=true
             }catch(e:Exception){s.pcmError=external;finish(s,error=e.message?:"음성인식 시작 실패")}
@@ -153,22 +188,28 @@ internal class GoogleSpeech(private val context:Context,private val window:Voice
         try{
             if(input!=null&&pipe!=null){
                 try{
-                    input.use{mic->
-                        WakeFrontEnd(WakeFrontEndProfile.BEAMFORM).use{front->
-                            val level=FarFieldGain()
+                    val front=start?.front?:WakeFrontEnd(WakeFrontEndProfile.BEAMFORM)
+                    try{
+                            val level=start?.gain?:FarFieldGain()
                             val manual=WakeTuning.gain(prefs(context).getInt(WakeTuning.GAIN,0))
-                            val start=android.os.SystemClock.elapsedRealtime()
+                            val started=android.os.SystemClock.elapsedRealtime()
                             var lastVoice=0L
                             var voiced=0
                             var logged=false
+                            var seeded=false
                             while(alive()&&!s.finished.get()&&!s.ended.get()){
-                                mic.read(front.input)
+                                if(start!=null&&!s.sent){Thread.sleep(4);continue}
+                                if(start!=null&&!seeded){
+                                    seeded=true
+                                    start.seed.forEach{frame->pipe.write(frame){alive()&&!s.finished.get()&&!s.ended.get()}}
+                                }
+                                input.read(front.input)
                                 val now=android.os.SystemClock.elapsedRealtime()
                                 if(!s.sent)continue
                                 front.advance()
                                 check(!front.spatialDegraded)
                                 // Do not forward the ready chime to the recognizer.
-                                if(!s.live && (s.readyCue.get()||now-start<1200)){
+                                if(!s.live && (s.readyCue.get()||now-started<1200)){
                                     front.output.fill(0)
                                 }else if(level.apply(front.output,manual,front.speechProb,front.snrTenths)){
                                     voiced++
@@ -179,17 +220,16 @@ internal class GoogleSpeech(private val context:Context,private val window:Voice
                                     android.util.Log.i("Y700PCM","COMMAND_BEAM_16K consumed="+pipe.consumed)
                                     logged=true
                                 }
-                                if(now-start>=15000 || (voiced>=6 && s.heard && now-lastVoice>1400) ||
-                                    (!s.heard&&voiced<6&&now-start>6500))break
+                                if(now-started>=15000 || (voiced>=6 && s.heard && now-lastVoice>1400) ||
+                                    (!s.heard&&voiced<6&&now-started>6500))break
                             }
-                        }
-                    }
+                    }finally{if(start==null)front.close()}
                 }catch(t:Throwable){
                     if(!s.finished.get()&&!s.ended.get()){
                         s.pcmError=true
                         main.post{finish(s,error="마이크 입력 전환")}
                     }
-                }finally{pipe.eof()}
+                }finally{pipe.eof();closeMic()}
             }
             if(!s.done.await(30,TimeUnit.SECONDS)){
                 main.post{finish(s,error="음성인식 시간 초과",noSpeech=!s.heard)}

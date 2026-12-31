@@ -17,6 +17,8 @@ internal data class InfoReply(val text:String,val ok:Boolean)
 internal class GroqInformation(private val context:Context,private val child:Boolean=false){
     private val client=OkHttpClient.Builder().callTimeout(7,TimeUnit.SECONDS)
         .followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false).build()
+    @Volatile private var answerCall:Call?=null
+    fun cancelAnswer(){answerCall?.cancel()}
     private val weather=FrameWeatherSource(context,3)
     private var cachedWeather:FrameWeather?=null
     private data class News(val topic:String,val titles:List<String>,val fetchedAt:Long)
@@ -61,8 +63,10 @@ internal class GroqInformation(private val context:Context,private val child:Boo
         val request=Request.Builder().url("https://api.groq.com/openai/v1/chat/completions").header("Authorization","Bearer "+key)
             .post(body.toString().toRequestBody("application/json".toMediaType())).build()
         val speech=SpokenStream(emit)
+        val active=client.newCall(request)
+        answerCall=active
         return try{
-            client.newCall(request).execute().use{r->
+            active.execute().use{r->
                 if(r.code==401||r.code==403)return fallback(facts,"Groq API 키를 설정에서 확인해 주세요.")
                 if(r.code==429)return fallback(facts,"Groq 무료 사용 한도에 도달했습니다.")
                 if(!r.isSuccessful)return fallback(facts,"Groq에서 지금 답변을 받지 못했습니다.")
@@ -87,7 +91,7 @@ internal class GroqInformation(private val context:Context,private val child:Boo
         }catch(_:Exception){
             if(speech.spoken.isNotEmpty()) InfoReply(speech.spoken+" (응답 중단)",false)
             else fallback(facts,"Groq에 연결하지 못했습니다.")
-        }
+        }finally{if(answerCall===active)answerCall=null}
     }
     private fun fallback(facts:List<String>,error:String)=
         if(facts.isEmpty())InfoReply(error,false) else InfoReply(InfoAnswerLimit.short(facts.joinToString(". ")),true)

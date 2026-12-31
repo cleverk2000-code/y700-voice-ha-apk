@@ -1,0 +1,66 @@
+package local.y700.sensevoice
+
+import org.junit.Test
+import org.junit.Assert.*
+
+class WakeInteractionTest {
+    @Test fun quietAndWakeTailKeepReadyBeep(){
+        val silent=WakeSuffixGate()
+        repeat(WakeSuffixGate.MAX_FRAMES){assertFalse(silent.push(false))}
+        val tail=WakeSuffixGate()
+        repeat(WakeSuffixGate.MAX_FRAMES){assertFalse(tail.push(it<6))}
+    }
+    @Test fun sustainedSpeechAndAPauseBothHaveDefinedPaths(){
+        val immediate=WakeSuffixGate()
+        repeat(8){assertFalse(immediate.push(true))}
+        assertTrue(immediate.push(true))
+        val afterBriefPause=WakeSuffixGate()
+        repeat(10){assertFalse(afterBriefPause.push(false))}
+        repeat(2){assertFalse(afterBriefPause.push(true))}
+        assertTrue(afterBriefPause.push(true))
+    }
+    @Test fun boundedLeadPreservesOrderAndClears(){
+        val rb=WakeLead(3)
+        repeat(6){rb.append(ShortArray(320){_->it.toShort()})}
+        val out=rb.take()
+        assertEquals(listOf(3,4,5),out.map{it[0].toInt()})
+        assertTrue(rb.take().isEmpty())
+    }
+    @Test fun removesOnlyWakePrefixAndRoutesAllKinds(){
+        assertEquals("멜론에서 봄날 틀어 줘",WakeTranscript.command("아리야, 멜론에서 봄날 틀어 줘","아리야"))
+        assertEquals("거실 불 켜 줘",WakeTranscript.command("아리야아 거실 불 켜 줘","아리야"))
+        assertEquals("유튜브 열어 줘",WakeTranscript.command("유튜브 열어 줘","아리야"))
+        assertEquals("내일 날씨",WakeTranscript.command("아리야 내일 날씨","아리야"))
+        assertEquals("아리야나 그란데 노래",WakeTranscript.command("아리야나 그란데 노래","아리야"))
+        assertEquals("야간 조명 켜 줘",WakeTranscript.command("야간 조명 켜 줘","아리야"))
+        assertNull(WakeTranscript.command("아리야아!","아리야"))
+        assertNull(WakeTranscript.command("아리야 아리야","아리야"))
+        assertNull(WakeTranscript.command("야아","아리야"))
+    }
+    @Test fun followUpRequiresExactAreaOrExplicitReversal(){
+        val targets=listOf(NamedTarget("area:bed","안방","area"),NamedTarget("light:hall","복도","light"))
+        val last=LightFollowUp("거실",true)
+        assertEquals("안방 조명 켜 줘",LightFollowUpGrammar.resolve("안방도",last,targets))
+        assertEquals("거실 조명 꺼 줘",LightFollowUpGrammar.resolve("다시 꺼줘",last,targets))
+        assertNull(LightFollowUpGrammar.resolve("복도도",last,targets))
+        assertNull(LightFollowUpGrammar.resolve("안방도 문 열어",last,targets))
+        assertNull(LightFollowUpGrammar.resolve("꺼줘",last,targets))
+        assertNull(LightFollowUpGrammar.resolve("안방도",last,targets+NamedTarget("area:bed2","안방","area")))
+    }
+    @Test fun backgroundAdaptationNeverReducesVoicedFrame(){
+        val ambient=WakeAmbient()
+        val noisy=ShortArray(320){600}
+        repeat(100){ambient.observe(600.0,false);ambient.adapt(noisy,false)}
+        assertTrue(ambient.noiseDb() > -50)
+        assertTrue(noisy[0] < 600)
+        val voice=ShortArray(320){1500}
+        ambient.adapt(voice,true)
+        assertTrue(voice.all{it==1500.toShort()})
+    }
+    @Test fun replyVolumeDoesNotRaiseSystemVolume(){
+        assertEquals(1f,WakeReplyVolume.level(false,23,-25),0f)
+        assertEquals(0.62f,WakeReplyVolume.level(true,23,-25),0f)
+        assertTrue(WakeReplyVolume.level(true,12,-33)>=WakeReplyVolume.level(true,12,-62))
+        assertTrue(WakeReplyVolume.level(true,12,-30)<=1f)
+    }
+}
