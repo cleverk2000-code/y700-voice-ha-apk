@@ -508,7 +508,7 @@ class WakeService:Service(){
     }
     private val recovery=WakeRecovery()
     private var beamSource=MediaRecorder.AudioSource.UNPROCESSED
-    private var lastRoute=6
+    private var lastRoute=0
     private var beamVariant=3
     private fun captureSource(route:WakeMicTrialRoute)=
         if(route==WakeMicTrialRoute.BEAMFORM)beamSource else micTrialSource(route)
@@ -542,7 +542,7 @@ class WakeService:Service(){
         }
         val source=captureSource(route)
         val mask=when{
-            beam&&(variant==7||variant==9||variant==10)->AudioFormat.CHANNEL_IN_FRONT_BACK
+            beam&&(variant==7||variant==9||variant==10)->(AudioFormat.CHANNEL_IN_FRONT or AudioFormat.CHANNEL_IN_BACK)
             route.channels==2->AudioFormat.CHANNEL_IN_STEREO
             else->AudioFormat.CHANNEL_IN_MONO
         }
@@ -555,7 +555,7 @@ class WakeService:Service(){
                     .setEncoding(AudioFormat.ENCODING_PCM_16BIT).apply{
                         if(beam&&variant==3)setChannelIndexMask(3) else setChannelMask(mask)
                     }.build())
-                .setBufferSizeInBytes(maxOf(min*2,if(beam)48000 else 4096))
+                .setBufferSizeInBytes(if(beam&&variant in 0..2)48000 else maxOf(min*2,if(beam)48000 else 4096))
             // A normal Android shared source, never request exclusive capture or
             // modify system mode, assistant role, Bluetooth, microphone privacy or FX.
             if(beam&&source==MediaRecorder.AudioSource.CAMCORDER&&Build.VERSION.SDK_INT>=30)builder.setPrivacySensitive(false)
@@ -609,7 +609,7 @@ class WakeService:Service(){
         val beam=route==WakeMicTrialRoute.BEAMFORM
         // The raw positional and indexed layouts remain options; also probe
         // independent Android stereo layouts observed in this tablet's audio policy.
-        val routes=if(beam)listOf(lastRoute,6,7,9,8,11,3,2,10).distinct() else listOf(0,0)
+        val routes=if(beam)listOf(lastRoute,0,1,2,6,7,9,8,11,3,10).distinct() else listOf(0,0)
         for((idx,variant) in routes.withIndex()){
             val attempt=idx+1
             if(!isCurrent())return null
@@ -618,6 +618,16 @@ class WakeService:Service(){
                 val r=buildFrontEndRecorder(route,variant)
                 val deadline=SystemClock.elapsedRealtime()+if(beam)1050L else 1600L
                 var received=0
+                // Exact successful Activity probe: eight blocking reads of 1,920
+                // PCM16 samples on the 48,000-byte positional capture, no test sound.
+                if(beam&&variant in 0..2){
+                    repeat(8){
+                        if(!isCurrent())return null
+                        val n=r.read(input,0,input.size,AudioRecord.READ_BLOCKING)
+                        if(n<=0)throw WakeRouteFailure(WakeRouteIssue.READ_FAILURE)
+                        received+=n
+                    }
+                }
                 var traceLast:WakeRouteIssue?=null
                 while(isCurrent()&&SystemClock.elapsedRealtime()<deadline){
                     val n=r.read(input,0,input.size,AudioRecord.READ_NON_BLOCKING)
@@ -644,7 +654,8 @@ class WakeService:Service(){
                                 " clientMask="+c.clientFormat.channelMask.toUInt().toString(16)+
                                 " deviceCh="+c.format.channelCount+" deviceMask="+c.format.channelMask.toUInt().toString(16)+
                                 " deviceHz="+c.format.sampleRate+" devType="+(r.routedDevice?.type?:0)+
-                                " requested="+captureSource(route)+" actualSrc="+c.audioSource+" mode="+getSystemService(AudioManager::class.java).mode)
+                                " requested="+captureSource(route)+" actualSrc="+c.audioSource+" mode="+getSystemService(AudioManager::class.java).mode+
+                                " deviceId="+(r.routedDevice?.id?:0)+" mask="+c.format.channelMask.toUInt().toString(16))
                         }}
                     }
                     last=problem
