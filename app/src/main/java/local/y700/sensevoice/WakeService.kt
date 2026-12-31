@@ -681,6 +681,7 @@ class WakeService:Service(){
     ):Boolean{
         val route=WakeMicTrialRoute.forFrontEnd(profile)
         fun current()=alive.get()&&revision==tuningRevision.get()&&!speechTestRequest.get()&&micTrial.get()===trial
+        val level=FarFieldGain()
         val frontend=try{WakeFrontEnd(profile)}catch(_:Exception){throw WakeRouteFailure(WakeRouteIssue.NATIVE_INITIALIZE)}
         frontend.use{front->
             var stereo:StereoInput?=null
@@ -694,7 +695,7 @@ class WakeService:Service(){
                 }else{
                     beamVariant=12
                     beamSource=MediaRecorder.AudioSource.UNPROCESSED
-                    Log.i("Y700AFE","AFE_STEREO_BOUND hal=2 rate=48000")
+                    Log.i("Y700AFE","AFE_STEREO_BOUND hal=2 rate=48000 agc=on ns="+profile.suppression)
                     null
                 }
                 trial?.start(SystemClock.elapsedRealtime())
@@ -768,7 +769,7 @@ class WakeService:Service(){
                             " valid_frames="+stableFrames+" signal_seen="+presence.signalSeen+" input_hz="+route.sampleRate)
                     }
                     if(trial!=null){trial.channel[0].observe(front.output);trial.addFrames(front.output.size)}
-                    for(i in front.output.indices)front.output[i]=WakeTuning.sample(front.output[i],gain)
+                    level.apply(front.output,gain,front.speechProb,front.snrTenths)
                     val candidate=detector.detect(front.output)
                     if(front.decide(candidate)){
                         if(trial==null&&current())return true

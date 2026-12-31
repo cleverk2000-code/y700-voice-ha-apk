@@ -24,6 +24,7 @@ public final class MicIsolationActivity extends Activity {
     @Override public void onCreate(Bundle b){
         super.onCreate(b);
         String op=getIntent().getStringExtra("op");
+        if("pcmcheck".equals(op)){CommandPcm.probe(this);return;}
         if("prepare".equals(op)){
             log("PREPARED "+MicIsolationGate.arm(this));finish();return;
         }

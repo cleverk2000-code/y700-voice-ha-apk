@@ -36,8 +36,15 @@ internal class SherpaWakeDetector(context:Context,phrase:String,sensitivity:Int)
             return out.path
         }
         val keywords=File(folder,"keyword.txt")
-        val cutoff=WakeTuning.sherpaThreshold(sensitivity)
-        keywords.writeText(pieces.joinToString(" ")+" :1.0 #"+String.format(Locale.US,"%.3f",cutoff)+" @WAKE\n")
+        val ariya=phrase==WakeTuning.DEFAULT_PHRASE
+        val cutoff=WakeTuning.keywordCutoff(phrase,sensitivity)
+        val extended=if(ariya)tokens(context,phrase+"아") else null
+        val entries=listOfNotNull(pieces,extended).distinct()
+        keywords.writeText(entries.mapIndexed{index,seq->
+            val boost=if(ariya && index==0)"1.15" else "1.0"
+            seq.joinToString(" ")+" :"+boost+" #"+String.format(Locale.US,"%.3f",cutoff)+" @WAKE"+index
+        }.joinToString("\n",postfix="\n"))
+        android.util.Log.i("Y700AFE","KWS_VARIANTS count="+entries.size+" cutoff="+cutoff)
         KeywordSpotter(config=KeywordSpotterConfig(
             featConfig=FeatureConfig(sampleRate=16000,featureDim=80),
             modelConfig=OnlineModelConfig(

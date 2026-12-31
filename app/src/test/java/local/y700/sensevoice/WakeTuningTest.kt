@@ -5,6 +5,17 @@ import org.junit.Test
 import java.io.File
 
 class WakeTuningTest {
+    @Test fun farFieldRespectsQuietAndLimitsSuddenPeaks(){
+        val gain=FarFieldGain()
+        fun frame(level:Int,prob:Int,snr:Int)=ShortArray(320){if(it%2==0)level.toShort() else (-level).toShort()}
+            .also{gain.apply(it,1f,prob,snr)}
+        repeat(20){assertEquals(25,frame(25,0,0)[0].toInt())}
+        repeat(4){frame(120,75,70)}
+        assertTrue(frame(120,75,70)[0]>400)
+        assertTrue(frame(32767,99,250).all{it.toInt() in -30000..30000})
+        assertEquals(0.30f,WakeTuning.keywordCutoff("아리야",100),0.001f)
+        assertEquals(0.35f,WakeTuning.keywordCutoff("다른호출",100),0.001f)
+    }
     @Test fun safetyAndSensitivity(){
         assertEquals(1f,WakeTuning.gain(0),0.0001f)
         assertEquals(32767,WakeTuning.sample(20000,WakeTuning.gain(12)).toInt())
@@ -204,6 +215,7 @@ class WakeTuningTest {
         vocab.bufferedReader().use{
             val tokenizer=HangulWakeTokens(it.lineSequence())
             assertEquals(listOf("▁아","리","야"),tokenizer.encode("아리야"))
+            assertNotNull(tokenizer.encode("아리야아"))
             assertEquals(listOf("▁오","케","이","▁나","부"),tokenizer.encode("오케이 나부"))
         }
     }

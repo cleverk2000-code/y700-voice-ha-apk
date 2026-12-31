@@ -39,9 +39,9 @@ class WakeBeamformerTest {
         assertTrue("near-front stays audible",slightlyOff.first>front.first*0.88)
         assertEquals(7,kotlin.math.abs(sideR.second))
         assertEquals(7,kotlin.math.abs(sideL.second))
-        assertTrue("positive side rejection",sideR.first<front.first*0.65)
-        assertTrue("negative side rejection",sideL.first<front.first*0.65)
-        assertTrue("side attenuation never gates to zero",sideR.third>=0.58)
+        assertTrue("positive side rejection",sideR.first<front.first*0.85)
+        assertTrue("negative side rejection",sideL.first<front.first*0.85)
+        assertTrue("side attenuation never gates to zero",sideR.third>=0.82 && sideL.third>=0.82)
     }
 
     @Test fun decimationSuppressesOutOfBandEnergy(){

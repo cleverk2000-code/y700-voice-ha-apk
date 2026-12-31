@@ -1,12 +1,12 @@
 package local.y700.sensevoice
 
-/** Android AFE analysis only; no audio output, persistence, AGC or echo reference. */
+/** Android AFE analysis only; no audio output, persistence or echo reference. */
 internal enum class WakeFrontEndProfile(val id:String,val label:String,val channels:Int,val suppression:Int){
     LEGACY("legacy","기본 모노",1,0),
     VERIFIED("verified","채널 검증 · 소음 억제 끔",2,0),
-    MONO_NS("mono_ns","모노 + 소음 제거",1,-15),
+    MONO_NS("mono_ns","모노 + 소음 제거",1,-8),
     STEREO_NS("stereo_ns","스테레오 채널 검증 + 잡음 억제 · 선택",2,-15),
-    BEAMFORM("beamform","스테레오 빔포밍 + 소음 제거",2,-15);
+    BEAMFORM("beamform","스테레오 빔포밍 + 소음 제거",2,-8);
     val captureRate get()=if(this==BEAMFORM)WakeBeamformer.CAPTURE_RATE else 16_000
     companion object{
         const val KEY="wake_frontend_profile"

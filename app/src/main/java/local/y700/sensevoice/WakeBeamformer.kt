@@ -95,7 +95,7 @@ internal class WakeBeamformer {
             if(abs(lag)>=4&&best>=0.72&&best-centered>=0.055){
                 val displacement=((abs(lag)-3)/4.0).coerceIn(0.0,1.0)
                 val confidence=((best-centered-0.045)/0.14).coerceIn(0.0,1.0)
-                desired=1.0-0.42*displacement*confidence
+                desired=1.0-0.18*displacement*confidence
             }
         }
         val prior=spatialGain

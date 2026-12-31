@@ -21,6 +21,10 @@ internal object WakeTuning {
     fun gain(db:Int)=10.0.pow(db.coerceIn(-6,12)/20.0).toFloat()
     fun sample(raw:Short,scale:Float)=(raw*scale).roundToInt().coerceIn(-32768,32767).toShort()
     fun sherpaThreshold(sensitivity:Int)=0.85f-0.005f*sensitivity.coerceIn(0,100)
+    fun keywordCutoff(phrase:String,sensitivity:Int):Float {
+        val base=sherpaThreshold(sensitivity)
+        return if(phrase==DEFAULT_PHRASE)base-0.05f*sensitivity.coerceIn(0,100)/100f else base
+    }
     fun nabuThreshold(sensitivity:Int)=0.95f-0.002f*sensitivity.coerceIn(0,100)
 }
 
