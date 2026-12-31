@@ -13,3 +13,7 @@ Push to main to compile and test both APKs on a standard GitHub-hosted runner. T
 - `Y700_SIGNING_PASSWORD`: existing signing password
 
 The signing job runs separately from compilation and rejects a different signing certificate. Never commit the keystore, tokens, or personal URLs. Unsigned verification artifacts are not installable production releases. The phone-only workflow can build and publish HA Voice independently.
+
+## Deployment checks on the physical Y700
+
+An Android package force-stop can remove the approved Fotoo date/location accessibility service from the enabled list. For every authorized deployment or cold diagnostic, capture its pre-operation setting and restore it during cleanup, then verify the actual service is bound, alongside voice, mic, motion and frame settings. Never enable it if it was intentionally disabled by the owner. Follow the [HA Remote Manager deployment safety procedure and tested recovery guard](https://github.com/cleverk2000-code/ha-remote-manager/blob/main/README.md#y700-deployment-and-diagnostic-safety). APK rebuilds alone do not change Android's accessibility state.
