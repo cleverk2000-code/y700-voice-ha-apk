@@ -70,6 +70,7 @@ class WakeService:Service(){
     private val spokenInterrupt=AtomicReference<WakeInterrupt?>(null)
     private fun feature(key:String)=prefs(this).getBoolean(key,true)
     private fun aliveReply()=alive.get()&&spokenInterrupt.get()==null
+    private fun roomPrefixes()=cachedAreas.flatMap{listOf(it.name)+it.aliases}.map{it.trim()}.filter{it.isNotEmpty()}.distinct().take(80)
     override fun onCreate(){
         super.onCreate()
         // During the supervised cold probe do not initialize speech/TTS/Box at all.
@@ -294,9 +295,16 @@ class WakeService:Service(){
                     val text=if(follow!=null){
                         val targets=runCatching{future?.get(2,TimeUnit.SECONDS)}.getOrNull()?:return
                         screenWake.begin()
-                        try{google.recognize(LightFollowUpGrammar.WAIT_MS,follow={raw->
-                            LightFollowUpGrammar.resolve(raw,follow,targets)
+                        val w=prefs(this)
+                        val phrase=if(w.getString(WakeTuning.MODE,WakeTuning.SHERPA)==WakeTuning.NABU)"오케이 나부"
+                            else w.getString(WakeTuning.PHRASE,WakeTuning.DEFAULT_PHRASE)?:WakeTuning.DEFAULT_PHRASE
+                        val result=try{google.recognize(LightFollowUpGrammar.WAIT_MS,follow={raw->
+                            WakeTranscript.explicit(raw,phrase,targets.filter{it.domain=="area"}.map{it.name})?:LightFollowUpGrammar.resolve(raw,follow,targets)
                         }){aliveReply()}}catch(_:RetryableVoice){return}
+                        if(result==WakeTranscript.FOLLOW_READY)initialListen(0,test) else {
+                            if(VoiceRetry.cancelled(result))throw CancelVoice()
+                            result
+                        }
                     }else{
                         val captured=opening.also{opening=null}
                         var seamless=captured!=null
@@ -835,7 +843,7 @@ class WakeService:Service(){
                                     // Hand ownership of the existing native capture to the first command;
                                     // no close/rebind gap and only one microphone consumer.
                                     stereo=null
-                                    val start=WakePcmStart(input,front,level,{input.close()},phrase,seed)
+                                    val start=WakePcmStart(input,front,level,{input.close()},phrase,seed,roomPrefixes())
                                     dispatchConfirmedWake(detector,phrase,start,true)
                                     return false
                                 }
@@ -1267,7 +1275,7 @@ class WakeService:Service(){
                         runCatching{captureSuffix(capture,afe,gain,wake.manual,ambient,lead){alive.get()&&state.get()==1}}.getOrNull()
                         else null
                     val handoff=if(seed==null)null else WakePcmStart(capture,afe,gain,
-                        {try{capture.close()}finally{afe.close()}},wake.phrase,seed)
+                        {try{capture.close()}finally{afe.close()}},wake.phrase,seed,roomPrefixes())
                     if(handoff!=null){input=null;front=null}
                     if(alive.get()&&state.get()==1&&spokenInterrupt.compareAndSet(null,WakeInterrupt(handoff))){
                         voiceWindow.stage("호출어 다시 감지")

@@ -36,6 +36,13 @@ class WakeInteractionTest {
         assertNull(WakeTranscript.command("아리야아!","아리야"))
         assertNull(WakeTranscript.command("아리야 아리야","아리야"))
         assertNull(WakeTranscript.command("야아","아리야"))
+        assertEquals(WakeTranscript.FOLLOW_READY,WakeTranscript.explicit("아리야","아리야"))
+        assertEquals("멜론 재생",WakeTranscript.explicit("아리야 멜론 재생","아리야"))
+        assertNull(WakeTranscript.explicit("안방도","아리야"))
+        assertEquals("멜론에서 재생",WakeTranscript.command("야 멜론에서 재생","아리야"))
+        assertEquals("거실 불 켜 줘",WakeTranscript.command("리야 거실 불 켜 줘","아리야"))
+        assertEquals("거실 불 켜 줘",WakeTranscript.command("아리야거실 불 켜 줘","아리야"))
+        assertEquals("화장실 조명",WakeTranscript.command("아리야화장실 조명","아리야",listOf("화장실")))
     }
     @Test fun followUpRequiresExactAreaOrExplicitReversal(){
         val targets=listOf(NamedTarget("area:bed","안방","area"),NamedTarget("light:hall","복도","light"))

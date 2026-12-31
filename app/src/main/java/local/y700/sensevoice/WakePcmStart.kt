@@ -13,7 +13,8 @@ internal class WakePcmStart(
     val gain:FarFieldGain,
     private val release:()->Unit,
     val phrase:String,
-    val seed:List<ShortArray>
+    val seed:List<ShortArray>,
+    val knownPrefixes:List<String> = emptyList()
 ):AutoCloseable {
     private val closed=AtomicBoolean()
     fun read(){check(!closed.get());mic.read(front.input)}

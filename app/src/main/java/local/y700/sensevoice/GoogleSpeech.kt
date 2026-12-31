@@ -73,7 +73,7 @@ internal class GoogleSpeech(private val context:Context,private val window:Voice
         try{s.recognizer?.cancel()}catch(_:Exception){}
         try{s.recognizer?.destroy()}catch(_:Exception){}
         s.recognizer=null
-        if(error!="취소됨"&&!s.pcmError&&(!s.quiet||text!=null))endCue(s)
+        if(error!="취소됨"&&!s.pcmError&&(!s.quiet||(text!=null&&text!=WakeTranscript.FOLLOW_READY)))endCue(s)
         s.done.countDown()
     }
     fun canAcceptHandoff()=android.os.Build.VERSION.SDK_INT>=33&&android.os.SystemClock.elapsedRealtime()>=directUntil
@@ -114,7 +114,7 @@ internal class GoogleSpeech(private val context:Context,private val window:Voice
         val quietMode=start!=null||follow!=null
         fun transformed(line:String):String?=when{
             follow!=null->follow(line)
-            start!=null->WakeTranscript.command(line,start.phrase)
+            start!=null->WakeTranscript.command(line,start.phrase,start.knownPrefixes)
             else->line.trim().takeIf{it.isNotEmpty()}
         }
         val s=Session().apply{this.quiet=quietMode;live=quietMode};current=s
