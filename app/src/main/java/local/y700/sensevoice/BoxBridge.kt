@@ -16,7 +16,11 @@ import java.util.concurrent.TimeUnit
 // Opt-in client only. No listening port or Groq credentials on the box.
 internal class BoxBridge(private val c:Context) {
     private val pool=Executors.newSingleThreadScheduledExecutor()
-    private val http=OkHttpClient.Builder().pingInterval(15,TimeUnit.SECONDS)
+    private val watchdog=Executors.newSingleThreadScheduledExecutor()
+    private var retryAt=0L
+    private var retrySeconds=1
+    private val http=OkHttpClient.Builder().pingInterval(5,TimeUnit.SECONDS)
+        .connectTimeout(4,TimeUnit.SECONDS).readTimeout(7,TimeUnit.SECONDS)
         .followRedirects(false).followSslRedirects(false).build()
     private val settings=prefs(c)
     private val info by lazy { GroqInformation(c,child=true) }
@@ -30,20 +34,35 @@ internal class BoxBridge(private val c:Context) {
     private var speech:BoxSpeech?=null
     private var cooldown=0L
 
-    init { pool.scheduleWithFixedDelay({ runCatching { maintain() } },0,5,TimeUnit.SECONDS) }
+    init { watchdog.scheduleWithFixedDelay({ runCatching { maintain() } },0,1,TimeUnit.SECONDS) }
+    @Synchronized private fun disconnected(ws:WebSocket) {
+        if(socket!==ws || closed) return
+        socket=null
+        retryAt=android.os.SystemClock.elapsedRealtime()+retrySeconds*1000L
+        retrySeconds=(retrySeconds*2).coerceAtMost(15)
+        pool.execute { speech?.close();speech=null;detector?.reset() }
+    }
+    @Synchronized private fun opened(ws:WebSocket) {
+        if(closed || socket!==ws) ws.cancel() else retrySeconds=1
+    }
+    @Synchronized
     private fun maintain() {
         val url=settings.getString("box_url","").orEmpty()
         val token=settings.getString("box_token","").orEmpty()
         if(config!=url+token){
             config=url+token
+            retryAt=0L;retrySeconds=1
             socket?.cancel()
             socket=null
         }
         if(closed || socket!=null || !url.startsWith("wss://") || token.length<32) return
+        if(android.os.SystemClock.elapsedRealtime()<retryAt) return
         val req=Request.Builder().url(url).header("Authorization","Bearer "+token).build()
         socket=http.newWebSocket(req,object:WebSocketListener(){
-            override fun onFailure(ws:WebSocket,t:Throwable,response:Response?){ if(socket===ws) socket=null }
-            override fun onClosing(ws:WebSocket,code:Int,reason:String){ ws.close(1000,null); if(socket===ws) socket=null }
+            override fun onOpen(ws:WebSocket,response:Response){opened(ws)}
+            override fun onClosed(ws:WebSocket,code:Int,reason:String){disconnected(ws)}
+            override fun onFailure(ws:WebSocket,t:Throwable,response:Response?){ disconnected(ws) }
+            override fun onClosing(ws:WebSocket,code:Int,reason:String){ ws.close(1000,null); disconnected(ws) }
             override fun onMessage(ws:WebSocket,bytes:ByteString){
                 if(closed || bytes.size !in 1..400001) return
                 val received=android.os.SystemClock.elapsedRealtime()
@@ -123,8 +142,9 @@ internal class BoxBridge(private val c:Context) {
         val q=InfoQuestionRouter.parse(text){false} ?: InfoQuestion(InfoKind.GENERAL)
         return info.answer(q,text,{_,_->},{socket===ws}).text
     }
-    fun close(){
+    @Synchronized fun close(){
         closed=true
+        watchdog.shutdownNow()
         socket?.cancel()
         socket=null
         lyrics.close()
