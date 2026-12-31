@@ -16,7 +16,8 @@ internal enum class FinalRecoveryMode{NONE,COMMAND,REPLY}
 internal data class FinalRecovered(val text:String,val stable:Boolean)
 
 /** Recovery is called ONLY from onResults after a real provider end-of-speech,
- * never from a timer, onError or onPartialResults. Preserve just the latest
+ * never from a timer, onError or onPartialResults. A complete local PCM
+ * silence endpoint may provide the same endpoint evidence as the provider. Preserve just the latest
  * hypothesis in memory; never fall back when a real final choice exists. */
 internal class FinalPartialHistory{
     private var text:String?=null
@@ -30,8 +31,8 @@ internal class FinalPartialHistory{
         else {changedAt=now;consecutive=1}
         text=next;observedAt=now
     }
-    fun recover(raw:List<String?>,providerEnded:Boolean,now:Long,mode:FinalRecoveryMode):FinalRecovered?{
-        if(mode==FinalRecoveryMode.NONE||!providerEnded||raw.any{!it.isNullOrBlank()})return null
+    fun recover(raw:List<String?>,speechEnded:Boolean,now:Long,mode:FinalRecoveryMode):FinalRecovered?{
+        if(mode==FinalRecoveryMode.NONE||!speechEnded||raw.any{!it.isNullOrBlank()})return null
         val candidate=text?:return null
         if(now-observedAt !in 0L..7000L||candidate.length>180)return null
         val stable=consecutive>=2||now-changedAt>=180L

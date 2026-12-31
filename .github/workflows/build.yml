@@ -13,7 +13,7 @@ permissions:
   contents: read
 concurrency:
   group: y700-full-build-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[supersede build]') }}
 jobs:
   build:
     runs-on: ubuntu-latest

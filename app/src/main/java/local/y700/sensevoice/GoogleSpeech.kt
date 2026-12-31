@@ -63,6 +63,7 @@ internal class GoogleSpeech(private val context:Context,private val window:Voice
         @Volatile var heard=false
         @Volatile var commandPartialSeen=false
         var providerEnded=false
+        @Volatile var localEndpoint=false
         val partialHistory=FinalPartialHistory()
         @Volatile var noSpeech=false
         var recognizer:SpeechRecognizer?=null
@@ -174,14 +175,15 @@ internal class GoogleSpeech(private val context:Context,private val window:Voice
                         val raw=results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION).orEmpty()
                         val choices=FinalRecognition.choices(raw,::transformed)
                         val recovered=if(choices.isEmpty()&&s.heard&&alive()&&follow==null)
-                            s.partialHistory.recover(raw,s.providerEnded,android.os.SystemClock.elapsedRealtime(),recovery) else null
+                            s.partialHistory.recover(raw,s.providerEnded||s.localEndpoint,android.os.SystemClock.elapsedRealtime(),recovery) else null
                         lastAlternatives=choices.drop(1)
                         lastRecovered=recovered!=null
                         lastRecoveryStable=recovered?.stable==true
                         android.util.Log.i("Y700VoiceFinal","route="+route+" callback=results raw="+raw.size+
                             " nonblank="+raw.count{!it.isNullOrBlank()}+" usable="+choices.size+
                             " heard="+s.heard+" usablePartial="+s.commandPartialSeen+
-                            " ended="+s.providerEnded+" recovered="+lastRecovered+" stable="+lastRecoveryStable)
+                            " providerEnded="+s.providerEnded+" localEndpoint="+s.localEndpoint+
+                            " recovered="+lastRecovered+" stable="+lastRecoveryStable)
                         val text=choices.firstOrNull()?:recovered?.text
                         if(text.isNullOrBlank())finish(s,error="인식된 문장이 없습니다.",
                             noSpeech=if(quietMode)!s.commandPartialSeen else !s.heard) else finish(s,text=text)
@@ -247,8 +249,14 @@ internal class GoogleSpeech(private val context:Context,private val window:Voice
                                     android.util.Log.i("Y700PCM","COMMAND_BEAM_16K consumed="+pipe.consumed)
                                     logged=true
                                 }
-                                if(now-started>=15000 || (voiced>=6 && s.heard && now-lastVoice>1400) ||
-                                    (!s.heard&&voiced<6&&now-started>6500L))break
+                                // A locally observed complete voiced utterance followed
+                                // by silence is valid endpoint evidence even if the
+                                // external-PCM provider skips onEndOfSpeech.
+                                if(voiced>=6&&s.heard&&now-lastVoice>1400){
+                                    s.localEndpoint=true
+                                    break
+                                }
+                                if(now-started>=15000||(!s.heard&&voiced<6&&now-started>6500L))break
                             }
                     }finally{if(start==null)front.close()}
                 }catch(t:Throwable){
