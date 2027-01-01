@@ -60,13 +60,22 @@ internal class GroqInformation(private val context:Context,private val child:Boo
             .put("messages",JSONArray().put(JSONObject().put("role","system").put("content",if(child) base+" 초등학생에게 친근하게 말해요. 쉬운 말로 먼저 답하고 과학이나 자연은 주변에서 볼 수 있는 예를 들어요. 영어 단어는 우리말 뜻과 아주 짧은 영어 예문을 들려줘요. 위험한 실험은 따라 하도록 안내하지 마세요." else base))
                 .put(JSONObject().put("role","user").put("content",JSONObject().put("question",query)
                     .put("public_data",JSONArray(facts)).toString())))
+        GroqIntentPlanner.configure(context,body,false)
         val request=Request.Builder().url("https://api.groq.com/openai/v1/chat/completions").header("Authorization","Bearer "+key)
             .post(body.toString().toRequestBody("application/json".toMediaType())).build()
         val speech=SpokenStream(emit)
-        val active=client.newCall(request)
+        var active=client.newCall(request)
         answerCall=active
         return try{
-            active.execute().use{r->
+            var response=active.execute()
+            if(GroqIntentPlanner.retired(response)&&GroqIntentPlanner.model(context,true)!=body.optString("model")&&alive()){
+                response.close()
+                GroqIntentPlanner.configure(context,body,true)
+                active=client.newCall(request.newBuilder().post(body.toString().toRequestBody("application/json".toMediaType())).build())
+                answerCall=active
+                response=active.execute()
+            }
+            response.use{r->
                 if(r.code==401||r.code==403)return fallback(facts,"Groq API 키를 설정에서 확인해 주세요.")
                 if(r.code==429)return fallback(facts,"Groq 무료 사용 한도에 도달했습니다.")
                 if(!r.isSuccessful)return fallback(facts,"Groq에서 지금 답변을 받지 못했습니다.")
@@ -145,4 +154,55 @@ internal class GroqInformation(private val context:Context,private val child:Boo
         return result
     }
     fun close(){weather.close();client.dispatcher.cancelAll();client.dispatcher.executorService.shutdown();client.connectionPool.evictAll()}
+}
+
+/** Model may mark grammatical boundaries only. Never accept generated device names, verbs or IDs. */
+internal object GroqIntentPlanner {
+    fun model(c:Context,alt:Boolean)=if(alt)prefs(c).getString("groq_fallback",null)?:"llama-3.3-70b-versatile"
+        else prefs(c).getString("groq_model",null)?:"openai/gpt-oss-20b"
+    fun configure(c:Context,b:JSONObject,alt:Boolean){
+        val m=model(c,alt)
+        b.put("model",m)
+        if(!m.startsWith("openai/gpt-oss")){b.remove("reasoning_effort");b.remove("include_reasoning")}
+    }
+    fun retired(r:Response)=r.code==404||(r.code==400&&r.peekBody(4096).string().contains("model_decommissioned"))
+    fun plan(c:Context,client:OkHttpClient,s:String,targets:List<NamedTarget>):List<Step84>?{
+        if(!Voice84.on(c,"groq_planner")||!prefs(c).getBoolean("voice_groq_enabled",true)||
+            CompoundCommandSplitter.unsafe.containsMatchIn(NameMatcher.norm(s))||s.length>150)return null
+        val parts=s.split(Regex("\\s*(?:그리고|그런 다음|그다음에|그 다음에|한 다음에)\\s*"))
+        if(parts.size !in 2..3)return null
+        val key=GroqKeyVault.get(c)?:return null
+        val tags=parts.map{part->
+            when{
+                Regex("(불|조명|전등).*(꺼|켜)").containsMatchIn(part)->"light"
+                Regex("날씨|뉴스|시간").containsMatchIn(part)->"info"
+                Regex("유튜브").containsMatchIn(part)->"video"
+                Regex("노래|멜론|음악|틀어").containsMatchIn(part)->"music"
+                else->return null
+            }
+        }
+        val body=JSONObject().put("stream",false).put("max_completion_tokens",512)
+            .put("response_format",JSONObject().put("type","json_object"))
+            .put("messages",JSONArray().put(JSONObject().put("role","system").put("content",
+              "Classify sequential clauses as ha, info, youtube or melon. Return only JSON with steps as array of domain strings in input order."))
+              .put(JSONObject().put("role","user").put("content",tags.joinToString(" then "))))
+        for(alt in listOf(false,true)){
+            configure(c,body,alt)
+            val req=Request.Builder().url("https://api.groq.com/openai/v1/chat/completions")
+                .header("Authorization","Bearer "+key).post(body.toString().toRequestBody("application/json".toMediaType())).build()
+            val call=client.newCall(req)
+            call.timeout().timeout(2200,TimeUnit.MILLISECONDS)
+            val result=call.execute().use{r->
+                if(!alt&&retired(r))null else if(!r.isSuccessful)return null else
+                JSONObject(r.peekBody(32768).string()).getJSONArray("choices").getJSONObject(0).getJSONObject("message").getString("content")
+            }?:continue
+            val steps=JSONObject(result).getJSONArray("steps")
+            val local=CompoundCommandPlanner.plan(s,targets,parts)?:return null
+            if(steps.length()!=local.size)return null
+            return local.takeIf{it.indices.all{i->steps.optString(i)==when{
+                it[i].group!=null->"ha";it[i].music!=null->"melon";it[i].video!=null->"youtube";it[i].info!=null->"info";else->"blocked"
+            }}}
+        }
+        return null
+    }
 }

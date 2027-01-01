@@ -297,6 +297,21 @@ class DirectVoiceActivity:Activity(){
             }
         })
         label("측면 버튼 전용 모드에서는 대기 마이크와 알림이 꺼지고, 기본 디지털 어시스턴트 호출 시 음성 명령을 한 번 실행합니다.")
+        button("통합 기능 및 권한 진단"){
+            val state=android.os.Bundle()
+            Voice84.diagnostics(this,state,true)
+            val keys=Voice84.keys.toList()
+            val titles=arrayOf("답변 중 에코 제거","피치 선변환 (시험)","복합 명령","Groq 보조 분석","국내 행정경계","권한 연결 복구")
+            val items=titles.mapIndexed{i,t->t+if(Voice84.on(this,keys[i]))" · 켜짐" else " · 꺼짐"}+
+                listOf("접근성","알림 접근","사용량 접근","오버레이","배터리 최적화")
+            val actions=listOf(Settings.ACTION_ACCESSIBILITY_SETTINGS,Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS,
+                Settings.ACTION_USAGE_ACCESS_SETTINGS,Settings.ACTION_MANAGE_OVERLAY_PERMISSION,Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+            android.app.AlertDialog.Builder(this).setTitle("항목을 눌러 전환 또는 설정 열기")
+                .setItems(items.toTypedArray()){_,i->
+                    if(i<keys.size){val k=keys[i];prefs(this).edit().putBoolean(k,!Voice84.on(this,k)).apply();toast("다음 요청부터 적용됩니다.")}
+                    else runCatching{startActivity(Intent(actions[i-keys.size]))}
+                }.setNeutralButton("진단"){_,_->android.app.AlertDialog.Builder(this).setMessage(state.keySet().sorted().joinToString("\n"){k->k+" "+state.get(k)}).show()}.show()
+        }
         button("기본 디지털 어시스턴트 설정"){
             try{startActivity(Intent(Settings.ACTION_VOICE_INPUT_SETTINGS))}catch(_:Exception){startActivity(Intent(Settings.ACTION_SETTINGS))}
         }

@@ -36,7 +36,8 @@ class ManagerProvider : ContentProvider() {
                         "speaker" -> {require(value in VoiceTtsOptions.speakers);e.putString(VoiceTtsOptions.SPEAKER,value)}
                         "engine" -> {require(value in listOf(VoiceTtsOptions.SUPER,VoiceTtsOptions.GOOGLE));e.putString(VoiceTtsOptions.ENGINE,value)}
                         "fade" -> e.putInt(FadeTiming.KEY,number(300..700).also{require(it in listOf(300,500,700))})
-                        else -> error("unsupported key")
+                        "groq_model","groq_fallback" -> {require(value.matches(Regex("[A-Za-z0-9._/-]{1,100}")));e.putString(arg,value)}
+                        else -> {require(arg in Voice84.keys&&value in setOf("true","false","1","0"));e.putBoolean(requireNotNull(arg),value=="1"||value=="true")}
                     }
                     check(e.commit())
                     if(arg=="gain"||arg=="sensitivity")WakeService.reloadTuning()
@@ -55,6 +56,7 @@ class ManagerProvider : ContentProvider() {
                 else -> error("unsupported method")
             }
             return Bundle().apply {
+                Voice84.diagnostics(c,this,method=="ensure")
                 putString("result",result)
                 putString("version",c.packageManager.getPackageInfo(c.packageName,0).versionName)
                 putBoolean("voice",WakeService.running)
@@ -63,7 +65,7 @@ class ManagerProvider : ContentProvider() {
                 putString("micSaved",p.getString(WakeFrontEndProfile.KEY,"default"))
                 putString("micPath",WakeService.micPath)
                 putBoolean("aecAdvertised",runCatching{android.media.audiofx.AcousticEchoCanceler.isAvailable()}.getOrDefault(false))
-                putBoolean("aecAttached",false)
+                putBoolean("aecAttached",Reply84.active)
                 putInt("micFrames",WakeService.micFrames)
                 putBoolean("micPairDifferent",WakeService.micPairEvidence)
                 putString("micProcessProbe",p.getString(SideProcessMicCheck.PREF,"not_run"))

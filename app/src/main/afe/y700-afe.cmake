@@ -2,6 +2,7 @@ enable_language(C)
 set(afe "${CMAKE_CURRENT_LIST_DIR}")
 set(speex "${afe}/vendor/speexdsp-1.2.1")
 add_library(y700voiceafe SHARED
+  "${afe}/sonic.c" "${afe}/reply84.c"
   "${afe}/y700_afe.c" "${afe}/y700_afe_jni.c"
   "${speex}/libspeexdsp/preprocess.c"
   "${speex}/libspeexdsp/filterbank.c"

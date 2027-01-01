@@ -216,9 +216,9 @@ object FotooLocationDb {
             if(single!=null) return FotooCountry.display(single,country)
         }
         // 3. Offline regional/country fallback so unlabeled coordinates immediately get a place name.
-        if(country=="KR") return FotooKoreaPlace.resolve(coords, assumeKorea=true)
+        if(country=="KR") return FotooKoreaPlace.resolve(coords, assumeKorea=true,c=c)
         if(country!=null) return FotooCountry.display(null,country)
-        if(countryResolver(c,override)==null) return FotooKoreaPlace.resolve(coords, assumeKorea=false)
+        if(countryResolver(c,override)==null) return FotooKoreaPlace.resolve(coords, assumeKorea=false,c=c)
         return null
     }
 

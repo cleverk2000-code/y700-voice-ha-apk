@@ -59,6 +59,13 @@ internal class RoutedVoiceAudio(context:Context){
             val target=preferred(mode)
             if(mode!=SYSTEM&&target==null)return failure("선택한 출력 장치 없음 · 음성 미출력")
             val pcm=source.balancedStereo()
+            val session=Reply84.playing.get()
+            val converted=if(pitch!=100&&Voice84.on(c,"pitch_preprocess"))
+                runCatching{WakeFrontEndNative.pitch84(pcm.data,pcm.rate,pitch)}.getOrNull() else null
+            val bytes=converted?:pcm.data
+            if(pitch!=100)Reply84.pitchMode=if(converted!=null)"sonic" else "android"
+            val ref=if(pitch==100||converted!=null)session else null
+            if(ref==null)session?.fail("pitch")
             val channel=AudioFormat.CHANNEL_OUT_STEREO
             val min=AudioTrack.getMinBufferSize(pcm.rate,channel,AudioFormat.ENCODING_PCM_16BIT)
             if(min<=0)return failure("음성 출력 형식 미지원")
@@ -84,13 +91,14 @@ internal class RoutedVoiceAudio(context:Context){
                     if(n<0)return false
                     if(n==0){Thread.sleep(5);continue}
                     off+=n;written+=n/frame
+                    if(verify)ref?.write(a,bytes,written)
                 }
                 return off==data.size&&active()
             }
             a.setVolume(volume.coerceIn(0f,1f))
             a.play()
             // Speech pitch is independent of the engine synthesis rate. Keep cues at 100%.
-            if(pitch!=100){
+            if(pitch!=100&&converted==null){
                 a.playbackParams=PlaybackParams().allowDefaults()
                     .setAudioFallbackMode(PlaybackParams.AUDIO_FALLBACK_MODE_FAIL)
                     .setSpeed(1f).setPitch(pitch/100f)
@@ -111,11 +119,13 @@ internal class RoutedVoiceAudio(context:Context){
             if(!routeMatches(mode,actual?.type,target?.id,actual?.id))
                 return failure("출력 경로 불일치 ("+name(actual)+") · 음성 미출력")
             lastRoute="실제 출력: "+name(actual)
-            val deadline=SystemClock.elapsedRealtime()+pcm.frames*1000L/pcm.rate+4000
-            if(!put(pcm.data,true,deadline))return failure("음성 출력 중단 또는 경로 변경")
+            ref?.start(pcm.rate,written)
+            val deadline=SystemClock.elapsedRealtime()+bytes.size/frame*1000L/pcm.rate+4000
+            if(!put(bytes,true,deadline))return failure("음성 출력 중단 또는 경로 변경")
             while(active()&&SystemClock.elapsedRealtime()<deadline){
                 if(mode!=SYSTEM&&!routeMatches(mode,a.routedDevice?.type,target?.id,a.routedDevice?.id))
                     return failure("음성 재생 중 경로 변경")
+                ref?.write(a,bytes,written)
                 val head=a.playbackHeadPosition.toLong() and 0xffffffffL
                 if(head>=written)return true
                 Thread.sleep(10)

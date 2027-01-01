@@ -22,6 +22,7 @@ internal data class MusicInfo(val title:String,val artist:String,val art:Bitmap?
 internal data class MusicReply(val text:String,val ok:Boolean=true,val destination:String="keep")
 class MelonListener:NotificationListenerService(){
     companion object{
+        @Volatile var bound84=false
         @Volatile internal var playerIntent:PendingIntent?=null
     }
     private fun refresh(){
@@ -31,10 +32,10 @@ class MelonListener:NotificationListenerService(){
                  it.notification.extras?.containsKey(Notification.EXTRA_MEDIA_SESSION)==true)
         }?.notification?.contentIntent}catch(_:Exception){null}
     }
-    override fun onListenerConnected(){refresh()}
+    override fun onListenerConnected(){bound84=true;refresh()}
     override fun onNotificationPosted(sbn:StatusBarNotification?){if(sbn?.packageName==MelonController.PACKAGE)refresh()}
     override fun onNotificationRemoved(sbn:StatusBarNotification?){if(sbn?.packageName==MelonController.PACKAGE)refresh()}
-    override fun onListenerDisconnected(){playerIntent=null}
+    override fun onListenerDisconnected(){bound84=false;playerIntent=null}
 }
 internal class MelonController(private val c:Context){
     companion object{
@@ -107,6 +108,7 @@ internal class MelonController(private val c:Context){
             try{s.transportControls.pause()}catch(_:Exception){}
         }
     }
+    fun preventResume84(){suppressResume=true}
     fun finishVoice(){
         releaseDuck()
         val old=paused;paused=null

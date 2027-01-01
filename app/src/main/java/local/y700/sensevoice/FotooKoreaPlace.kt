@@ -278,9 +278,18 @@ internal object FotooKoreaPlace {
         placeAt(lat, lon, assumeKorea)?.name
 
     /** Resolve one or more coordinates in the same minute; falls back to shared province on district borders. */
-    internal fun resolve(coords: List<Pair<Long, Long>>, assumeKorea: Boolean = false): String? {
+    @Volatile private var regions:FotooCountry?=null
+    @Synchronized private fun regions(c:android.content.Context):FotooCountry?{
+        return regions?:runCatching{FotooCountry.read(c.assets.open("korea84.bin"))}.getOrNull()?.also{regions=it}
+    }
+    internal fun resolve(coords: List<Pair<Long, Long>>, assumeKorea: Boolean = false,c:android.content.Context?=null): String? {
         if (coords.isEmpty()) return null
-        val resolved = coords.map { (latE6, lonE6) -> placeAt(latE6 / 1e6, lonE6 / 1e6, assumeKorea) }
+        val index=if(c!=null&&Voice84.on(c,"fotoo_polygon"))regions(c) else null
+        val resolved = coords.map { (latE6, lonE6) ->
+            val label=index?.codeAt(latE6/1e6,lonE6/1e6)
+            if(label!=null) places.firstOrNull{it.name==label}?:Place(0.0,0.0,
+                places.firstOrNull{it.name.substringBefore(' ')==label.substringBefore(' ')}?.province?:label,label,0.0)
+            else placeAt(latE6 / 1e6, lonE6 / 1e6, assumeKorea) }
         if (resolved.any { it == null }) return null
         val found = resolved.filterNotNull()
         val distinctNames = found.map { it.name }.distinct()

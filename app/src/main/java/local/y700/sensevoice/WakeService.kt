@@ -339,7 +339,9 @@ class WakeService:Service(){
                     val natural=if(useLights&&regular==null&&!google.lastRecovered)
                         VoiceUpgrade.naturalLight(recognized,wakeName) else null
                     val lightText=regular?:natural?:contextOn?.let{recognized}
-                    val text=lightText?:recognized
+                    val multi84=follow==null&&!google.lastMusicOnly&&!google.lastRecovered&&Voice84.on(this,"compound_commands")
+                    val media84=if(multi84)CompoundCommandPlanner.positiveMedia(recognized) else null
+                    val text=media84?:lightText?:recognized
                     Log.i("Y700HaRoute","final light="+(lightText!=null)+" alternatives="+google.lastAlternatives.size)
                     voiceWindow.recognized(text,SystemClock.elapsedRealtime()-t,test)
                     // A completed recovered final is delivered through the same
@@ -350,6 +352,53 @@ class WakeService:Service(){
                     if(google.lastMusicOnly && (!MelonController.enabled(this) ||
                         !FinalRecoveryPolicy.songRequest(text,roomNames)))
                         throw RetryableVoice("멜론 재생 요청을 확인하지 못했습니다.")
+                    if(multi84&&media84==null&&CompoundCommandSplitter.candidate(text)){
+                        val needsHome=Regex("불|조명|전등|온도|난방|[0-9]도").containsMatchIn(text)
+                        val list84=if(needsHome)runCatching{future?.get(9,TimeUnit.SECONDS)}.getOrNull().orEmpty() else emptyList()
+                        val steps=CompoundCommandPlanner.plan(text,list84)?:runCatching{GroqIntentPlanner.plan(this,client,text,list84)}.getOrNull()
+                        if(steps!=null){
+                            if(test){voiceWindow.answer("복합 명령 "+steps.size+"개 · 시험 모드");return}
+                            if(steps.any{it.music!=null}&&!MelonController.enabled(this))throw RetryableVoice("멜론을 사용할 수 없습니다.")
+                            if(steps.any{it.info!=null}&&(!prefs(this).getBoolean("voice_groq_enabled",true)||!GroqKeyVault.configured(this)))
+                                throw RetryableVoice("정보 답변을 사용할 수 없습니다.")
+                            val combined=CommandExecutor.run(steps,::aliveReply){step->
+                                when{
+                                    step.group!=null->sendGroup(step.group).let{MusicReply(it.reply,it.success,"ha")}
+                                    step.temperature!=null->send(step.temperature,null).let{MusicReply(it.reply,it.success,"ha")}
+                                    step.music!=null->{
+                                        val m=step.music
+                                        if(!prefs(this).getString("box_url","").isNullOrBlank()&&!BoxBridge.selectSpeaker(this,false))
+                                            MusicReply("멜론의 외부 스피커 연결을 먼저 해제해 주세요.",false)
+                                        else melon.execute(m){aliveReply()}.also{if(it.ok&&!MusicRouter.restoresPaused(m.action))melon.preventResume84()}
+                                    }
+                                    step.video!=null->{
+                                        val v=step.video
+                                        val response=youtube.execute(v){aliveReply()}
+                                        if(response.ok&&v.action in setOf(YouTubeAction.PLAY,YouTubeAction.SEARCH,YouTubeAction.OPEN,YouTubeAction.RESUME)){
+                                            VideoReturn.started(videoOrigin,VideoReturn.framePackage(this))
+                                            melon.yieldToVideo()
+                                        }
+                                        MusicReply(response.text,response.ok,response.destination)
+                                    }
+                                    else->{
+                                        val answer=information.answer(requireNotNull(step.info),step.text,{_,_->}){aliveReply()}
+                                        if(aliveReply())speak(answer.text,infoError=!answer.ok,allowBarge=answer.ok)
+                                        MusicReply(answer.text,answer.ok)
+                                    }
+                                }
+                            }
+                            if(aliveReply()){
+                                FrameService.voiceDestination(combined.destination)
+                                voiceWindow.answer(combined.text,!combined.ok)
+                                if(!combined.ok&&steps.none{it.info!=null})speak(combined.text)
+                                else if(combined.ok&&steps.all{it.group!=null||it.temperature!=null})
+                                    visibleReply(AssistOutcome(combined.text,true,false),steps.all{it.group!=null})
+                            }
+                            return
+                        }
+                        if(needsHome&&CompoundCommandSplitter.split(text).size>1&&Regex("(불|조명|전등)(은|을|만)?(끄|꺼|켜)").containsMatchIn(NameMatcher.norm(text)))
+                            throw RetryableVoice("조명과 다른 명령을 나눠 말씀해 주세요.")
+                    }
                     val musicEnabledNow=contextOn==null&&MelonController.enabled(this)
                     val musicTask=if(musicEnabledNow)java.util.concurrent.FutureTask(java.util.concurrent.Callable{MusicRouter.parse(text,roomNames)}) else null
                     if(musicTask!=null)lookahead.execute(musicTask)
@@ -1297,6 +1346,8 @@ class WakeService:Service(){
         // it starts only after the local detector confirms another explicit wake.
         // Suppress monitoring if the response itself contains the wake phrase.
         cues.awaitQuiet()
+        val aec=if(feature(VoiceUpgrade.ECHO)&&Voice84.on(this,"aec_enabled")&&
+            (VoiceTtsOptions.pitch(this)==100||Voice84.on(this,"pitch_preprocess"))) Reply84() else null
         val state=java.util.concurrent.atomic.AtomicInteger(0)  // listen, wake hit, closed
         val worker=Thread({
             var input:StereoInput?=null
@@ -1306,6 +1357,7 @@ class WakeService:Service(){
                 val capture=StereoInput.open(this)?:return@Thread
                 input=capture
                 val afe=WakeFrontEnd(WakeFrontEndProfile.BEAMFORM)
+                afe.reply84=aec
                 front=afe
                 val gain=FarFieldGain()
                 val echo=if(feature(VoiceUpgrade.ECHO)) VoiceEnhancer(pcm.data,pcm.rate,pcm.channels,pcm.bits,VoiceTtsOptions.pitch(this)) else null
@@ -1317,7 +1369,7 @@ class WakeService:Service(){
                     if(!alive.get()||state.get()!=0)break
                     afe.advance()
                     if(afe.spatialDegraded)break
-                    echo?.apply(afe.output,afe.speechProb,false)?.let{if(it!==afe.output)it.copyInto(afe.output)}
+                    if(!afe.cancelling)echo?.apply(afe.output,afe.speechProb,false)?.let{if(it!==afe.output)it.copyInto(afe.output)}
                     val rms=ambient.rms(afe.output)
                     val voice=gain.apply(afe.output,wake.manual,afe.speechProb,afe.snrTenths)
                     ambient.observe(rms,voice)
@@ -1327,6 +1379,7 @@ class WakeService:Service(){
                         state.get()==0&&afe.decide(wake.detector.detect(afe.output))
                     }
                     if(!hit||!state.compareAndSet(0,1))continue
+                    afe.reply84=null
                     roomNoiseDb=ambient.noiseDb()
                     if(feature(WakeFeatures.STATS))WakeLocalStats.wake(ambient.signalDb(),roomNoiseDb,true)
                     val seed=if(feature(WakeFeatures.SEAMLESS)&&google.canAcceptHandoff())
@@ -1354,8 +1407,13 @@ class WakeService:Service(){
             return cues.speak(pcm,volume){aliveReply()}
         }
         val played:Boolean
-        try{played=cues.speak(pcm,volume){aliveReply()&&state.get()==0}}
-        finally{
+        Reply84.playing.set(aec)
+        try{
+            played=cues.speak(pcm,volume){aliveReply()&&state.get()==0}
+            if(played&&aec!=null&&state.get()==0&&aliveReply())Thread.sleep(240)
+        }finally{
+            Reply84.playing.remove()
+            aec?.stop()
             if(state.compareAndSet(0,2))worker.interrupt()
             worker.join(if(state.get()==1)1250 else 700)
             if(worker.isAlive){state.set(2);worker.interrupt()}

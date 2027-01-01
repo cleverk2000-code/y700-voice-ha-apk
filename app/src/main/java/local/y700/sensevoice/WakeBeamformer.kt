@@ -37,6 +37,7 @@ internal class WakeBeamformer {
     private var oldFraction=0.0
     private var oldWeight=0.5
     private val spatial=SpatialNoise()
+    var fixed=false
     var quiet=false
     private var previousLag=0
     private var alignment=0.0
@@ -88,7 +89,7 @@ internal class WakeBeamformer {
         var desired=1.0
         var blend=0.0
         lag=0
-        if(active&&!invalid){
+        if(!fixed&&active&&!invalid){
             val centered=correlation(0)
             var best=centered
             for(k in -MAX_LAG..MAX_LAG){
@@ -111,7 +112,7 @@ internal class WakeBeamformer {
             }
         }
         assisted=false
-        if(!invalid && identical<CAPTURE_FRAMES && minOf(vl,vr)>=64.0){
+        if(!fixed && !invalid && identical<CAPTURE_FRAMES && minOf(vl,vr)>=64.0){
             val weight=speechDelay.estimate(input)
             if(blend==0.0 && weight>0.0){
                 lag=speechDelay.accepted

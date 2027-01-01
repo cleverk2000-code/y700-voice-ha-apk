@@ -1,5 +1,6 @@
 #include "y700_afe.h"
 #include <math.h>
+#include <speex/speex_echo.h>
 #include <stdlib.h>
 #include <string.h>
 #include <speex/speex_preprocess.h>
@@ -8,6 +9,7 @@
 #define EVIDENCE_MASK UINT64_C(0x0000ffffffffffff)
 
 typedef struct {
+    SpeexEchoState *echo;
     int channels, suppress_db, selected, initialized, vote, hold;
     float smooth[2];
     uint64_t evidence[2];
@@ -24,6 +26,7 @@ void y700_afe_destroy(void *opaque) {
     FrontEnd *s=opaque;
     if(!s)return;
     for(int c=0;c<s->channels;c++)if(s->pre[c])speex_preprocess_state_destroy(s->pre[c]);
+    if(s->echo)speex_echo_state_destroy(s->echo);
     memset(s,0,sizeof(*s));
     free(s);
 }
@@ -119,4 +122,31 @@ int y700_afe_process(void *opaque,const int16_t *input,int sample_count,
     /* 80 ms corroboration within 960 ms. Not an independent wake-word hit. */
     metrics[3]=__builtin_popcountll(s->evidence[c])>=4;
     return 1;
+}
+
+/* 16 kHz linear audio; caller runs analyze/preprocess next, once only. */
+int reply84_echo(void *opaque,short *mic,const short *ref) {
+    FrontEnd *s=opaque;
+    if(!s||s->channels!=1)return -1;
+    if(!ref){
+        if(s->echo){
+            speex_preprocess_ctl(s->pre[0],SPEEX_PREPROCESS_SET_ECHO_STATE,NULL);
+            speex_echo_state_destroy(s->echo);s->echo=NULL;
+        }
+        return 0;
+    }
+    if(!s->echo){
+        int hz=16000;
+        s->echo=speex_echo_state_init(N,2560);
+        if(!s->echo||speex_echo_ctl(s->echo,SPEEX_ECHO_SET_SAMPLING_RATE,&hz)||
+           speex_preprocess_ctl(s->pre[0],SPEEX_PREPROCESS_SET_ECHO_STATE,s->echo)){
+            reply84_echo(s,NULL,NULL);return -1;
+        }
+    }
+    short out[N];double before=1,after=1;
+    speex_echo_cancellation(s->echo,mic,ref,out);
+    for(int i=0;i<N;i++){before+=(double)mic[i]*mic[i];after+=(double)out[i]*out[i];}
+    if(after>before*4+N*400)return -1;
+    memcpy(mic,out,sizeof(out));
+    return 10000+(int)(100*log10(before/after));
 }

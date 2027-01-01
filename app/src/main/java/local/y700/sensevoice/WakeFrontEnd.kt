@@ -83,6 +83,8 @@ internal class WakeInputPresence{
 
 internal object WakeFrontEndNative{
     init{System.loadLibrary("y700voiceafe")}
+    external fun echo84(handle:Long,mic:ShortArray,reference:ShortArray?):Int
+    external fun pitch84(data:ByteArray,rate:Int,pitch:Int):ByteArray?
     external fun create(channels:Int,suppression:Int):Long
     external fun process(handle:Long,input:ShortArray,output:ShortArray,stats:IntArray):Boolean
     external fun destroy(handle:Long)
@@ -115,6 +117,9 @@ internal class WakeFrontEnd(val profile:WakeFrontEndProfile):AutoCloseable{
     private val beamOutput=if(beam!=null)ShortArray(320) else null
     private val info=IntArray(4)
     private val verify=WakeChannelVerifier(if(beam!=null)1 else profile.channels)
+    var reply84:Reply84?=null
+    var cancelling=false
+        private set
     val rawBeam get()=beamOutput
     val spatialDegraded get()=beam?.degraded==true
     val pairEvidence get()=beam?.pairEvidence==true
@@ -130,7 +135,22 @@ internal class WakeFrontEnd(val profile:WakeFrontEndProfile):AutoCloseable{
     @JvmOverloads
     fun advance(probe:Boolean=false){
         val beamPcm=beamOutput
+        beam?.fixed=reply84!=null
         if(beamPcm!=null)requireNotNull(beam).process(input,beamPcm,probe)
+        if(beamPcm!=null){
+            val session=reply84
+            val reference=session?.next()
+            if(reference!=null){
+                val value=runCatching{WakeFrontEndNative.echo84(handle,beamPcm,reference)}.getOrDefault(-1)
+                session.record(value)
+                cancelling=true
+                if(value<=0)reply84=null
+            }
+            if(cancelling&&(reference==null||reply84==null)){
+                runCatching{WakeFrontEndNative.echo84(handle,beamPcm,null)}
+                cancelling=false
+            }
+        }
         check(handle!=0L&&WakeFrontEndNative.process(handle,beamPcm?:input,output,info)){"입력 처리 중단"}
         beam?.quiet=speechProb<20&&info[3]==0
     }

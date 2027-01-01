@@ -1,0 +1,5 @@
+South Korea ADM2, 2020. geoBoundaries (Runfola et al., 2020, doi:10.1371/journal.pone.0231866), citypopulation.de.
+https://www.geoboundaries.org/data/snapshots/64c2d8ecd0fe8481558ab931dbeeb8a5f74353ee79406e3b10576d22fb4e03ed/gbOpen/KOR/ADM2/geoBoundaries-KOR-ADM2.geojson
+https://www.citypopulation.de/en/southkorea/admin/
+Creative Commons Attribution 3.0 https://creativecommons.org/licenses/by/3.0/
+Modified for local use: Korean labels, corrected province assignments, simplified geometry and compressed coordinates. Not an official boundary determination.
