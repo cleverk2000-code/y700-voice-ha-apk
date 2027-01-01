@@ -1,0 +1,17 @@
+name: Verify public input data
+on:
+  push:
+    branches: [verify/voice-2784-inputs]
+permissions: {}
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          git clone --depth 1 https://github.com/waywardgeek/sonic.git
+          git -C sonic rev-parse HEAD
+          ls sonic
+          sha256sum sonic/{sonic.c,sonic.h,COPYING,LICENSE} || true
+          curl -fLsS --retry 2 'https://www.geoboundaries.org/data/snapshots/64c2d8ecd0fe8481558ab931dbeeb8a5f74353ee79406e3b10576d22fb4e03ed/gbOpen/KOR/ADM2/geoBoundaries-KOR-ADM2.geojson' -o korea
+          sha256sum korea
+          python3 -c 'import json;f=json.load(open("korea"))["features"];print(len(f),f[0]["properties"]);print([p["properties"]["shapeName"] for p in f][:20])'
