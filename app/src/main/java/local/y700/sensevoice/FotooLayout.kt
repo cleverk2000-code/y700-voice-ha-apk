@@ -59,8 +59,37 @@ internal object FotooLayout {
         return Box(left,top,left+width,top+height)
     }
 
+    data class CaptionPlacement(val topPx: Int, val sizePx: Float, val heightPx: Int, val gapPx: Int)
+
     fun placeSizePx(dateSizePx: Float) = dateSizePx * (2f / 3f)
 
     fun placeTopPx(dateTop: Int, captionHeight: Int, gapPx: Int): Int? =
         (dateTop - captionHeight - gapPx).takeIf { it >= 0 }
+
+    /** Keep the caption strictly above the date text; tighten gap and size when top space is tight. */
+    fun fitAboveDate(dateTop: Int, dateSizePx: Float, measureHeight: (Float) -> Int): CaptionPlacement? {
+        if (dateTop <= 0 || !dateSizePx.isFinite() || dateSizePx <= 0f) return null
+        val preferredSize = placeSizePx(dateSizePx)
+        if (preferredSize <= 2f) return null
+        val preferredGap = (preferredSize / 7f).roundToInt().coerceAtLeast(1)
+        val preferredHeight = measureHeight(preferredSize).coerceAtLeast(1)
+        placeTopPx(dateTop, preferredHeight, preferredGap)?.let {
+            return CaptionPlacement(it, preferredSize, preferredHeight, preferredGap)
+        }
+        val minGap = 1
+        placeTopPx(dateTop, preferredHeight, minGap)?.let {
+            return CaptionPlacement(it, preferredSize, preferredHeight, minGap)
+        }
+        val targetHeight = dateTop - minGap
+        if (targetHeight <= 0) return null
+        val minSize = minOf(preferredSize, maxOf(10f, dateSizePx * 0.42f))
+        var size = (preferredSize * (targetHeight.toFloat() / preferredHeight.toFloat())).coerceIn(minSize, preferredSize)
+        var height = measureHeight(size).coerceAtLeast(1)
+        if (height > targetHeight && size > minSize) {
+            size = (size * (targetHeight.toFloat() / height.toFloat())).coerceIn(minSize, preferredSize)
+            height = measureHeight(size).coerceAtLeast(1)
+        }
+        val top = placeTopPx(dateTop, height, minGap) ?: return null
+        return CaptionPlacement(top, size, height, minGap)
+    }
 }

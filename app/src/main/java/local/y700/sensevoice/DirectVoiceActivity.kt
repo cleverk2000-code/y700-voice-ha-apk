@@ -973,7 +973,7 @@ class DirectVoiceActivity:Activity(){
         val coordType=InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL or InputType.TYPE_NUMBER_FLAG_SIGNED
         val a=field("위도",coordType)
         val b=field("경도",coordType)
-        val r=field("반경(m), 1–300",InputType.TYPE_CLASS_NUMBER).apply{setText("100")}
+        val r=field("반경(m), 1–1000",InputType.TYPE_CLASS_NUMBER).apply{setText("100")}
         val dialog=AlertDialog.Builder(this).setTitle("오프라인 장소 범위 추가").setView(fields)
             .setNegativeButton("취소",null).setPositiveButton("추가",null).create()
         dialog.setOnShowListener {
