@@ -331,6 +331,11 @@ class WakeService:Service(){
                     // A completed recovered final is delivered through the same
                     // command pipeline as the provider's ordinary final. Existing
                     // target and music disambiguation below remain authoritative.
+                    // A recovered song must never fall through to HA, video or Groq.
+                    val roomNames=cachedAreas.flatMap{listOf(it.name)+it.aliases}
+                    if(google.lastMusicOnly && (!MelonController.enabled(this) ||
+                        !FinalRecoveryPolicy.songRequest(text,roomNames)))
+                        throw RetryableVoice("멜론 재생 요청을 확인하지 못했습니다.")
                     val video=YouTubeRouter.parse(text)
                     if(video!=null){
                         if(test){voiceWindow.answer("유튜브 명령 시험 성공 · 실제 실행 없음");speak("유튜브 명령 인식에 성공했습니다.");return}
@@ -345,8 +350,8 @@ class WakeService:Service(){
                         if(alive.get()){voiceWindow.answer(reply.text,!reply.ok);speak(reply.text,allowBarge=!test&&reply.ok)}
                         return
                     }
-                    val roomNames=cachedAreas.flatMap{listOf(it.name)+it.aliases}
                     val music=if(MelonController.enabled(this))MusicRouter.parse(text,roomNames) else null
+                    if(google.lastMusicOnly && music==null)throw RetryableVoice("멜론을 사용할 수 없습니다.")
                     if(music!=null){
                         if(test){voiceWindow.answer("음악 명령 시험 성공 · 실제 실행 없음");speak("음악 명령 인식에 성공했습니다.");return}
                         voiceWindow.stage("멜론 명령 처리 중…")

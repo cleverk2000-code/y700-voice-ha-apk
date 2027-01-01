@@ -97,12 +97,12 @@ class WakeInteractionTest {
         assertTrue(FinalRecognition.choices(emptyList()){it}.isEmpty())
         assertTrue(FinalRecognition.choices(listOf(null,""," ")){it}.isEmpty())
     }
-    @Test fun actualEmptyFinalRecoversCompletedMediaWithoutUsingPartialAlone(){
+    @Test fun terminalEmptyFinalRecoversSingleCompleteSongOnlyAsMusic(){
         val p=FinalPartialHistory()
         val text="멜론에서 소연의 퇴사할게요 틀어 줘"
         p.observe("멜론에서 소연의",100)
         p.observe(text,300)
-        assertNull(p.recover(emptyList(),false,301,FinalRecoveryMode.COMMAND))
+        assertTrue(p.recover(emptyList(),false,301,FinalRecoveryMode.COMMAND)?.musicOnly==true)
         p.observe(text,301)
         assertNull(p.recover(emptyList(),true,301,FinalRecoveryMode.NONE))
         assertEquals(text,p.recover(listOf(""),true,301,FinalRecoveryMode.COMMAND)?.text)
@@ -206,5 +206,37 @@ class WakeInteractionTest {
         val seed=gate.handoff(frames,gate.push(true))
         assertFalse(seed.readyCue)
         assertSame(frames,seed.frames)
+    }
+
+    @Test fun songWithOneCompleteObservationReachesNormalSearchOnBothRoutes(){
+        val phrase="멜론에서 소연의 퇴사할게요 틀어 줘"
+        val expected=MusicRouter.parse(phrase)!!
+        assertEquals(MusicAction.SEARCH,expected.action)
+        assertEquals("소연의 퇴사할게요",expected.query)
+        for(value in listOf(phrase,WakeTranscript.command("아리야 "+phrase,"아리야"))){
+            for(code in listOf<Int?>(null,7,6)){
+                val p=FinalPartialHistory()
+                p.observe("멜론에서 소연의",50)
+                p.observe(value,100)
+                val got=p.recover(emptyList(),false,2100,FinalRecoveryMode.COMMAND,code)!!
+                assertTrue(got.musicOnly)
+                assertEquals(expected,MusicRouter.parse(got.text))
+            }
+        }
+    }
+    @Test fun badOrSupersededRequestsDoNotLeakToOtherRoutes(){
+        val p=FinalPartialHistory()
+        val phrase="멜론에서 소연의 퇴사할게요 틀어 줘"
+        val mode=FinalRecoveryMode.COMMAND
+        p.observe(phrase,100)
+        assertNull(p.recover(emptyList(),true,200,mode,3))
+        assertNull(p.recover(emptyList(),true,200,mode,5))
+        assertNull(p.recover(listOf("취소"),true,200,mode))
+        assertNull(p.recover(emptyList(),true,200,FinalRecoveryMode.REPLY,7))
+        assertNull(p.recover(emptyList(),true,5500,mode,7))
+        for(v in listOf("멜론에서 소연의 퇴사할게요","거실 불 켜줘","거실 선풍기 틀어줘","멜론 볼륨 높여","취소",null)){
+            p.observe(v,300)
+            assertNull(p.recover(emptyList(),true,310,mode,7))
+        }
     }
 }

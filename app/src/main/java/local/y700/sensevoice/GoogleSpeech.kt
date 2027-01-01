@@ -47,6 +47,8 @@ internal class GoogleSpeech(private val context:Context,private val window:Voice
         private set
     @Volatile var lastRecoveryStable=false
         private set
+    @Volatile var lastMusicOnly=false
+        private set
     private class Session{
         @Volatile var live=false
         @Volatile var pcmError=false
@@ -119,6 +121,7 @@ internal class GoogleSpeech(private val context:Context,private val window:Voice
         lastAlternatives=emptyList()
         lastRecovered=false
         lastRecoveryStable=false
+        lastMusicOnly=false
         val input=if(external)start?.mic?:runCatching{StereoInput.open(context)}.getOrNull()?:throw PcmUnavailable() else null
         fun closeMic(){if(start!=null)start.close() else input?.close()}
         val pipe=if(external)runCatching{CommandPcm()}.getOrNull()?:run{closeMic();throw PcmUnavailable()} else null
@@ -130,6 +133,15 @@ internal class GoogleSpeech(private val context:Context,private val window:Voice
             else->line.trim().takeIf{it.isNotEmpty()}
         }
         val s=Session().apply{this.quiet=quietMode;live=quietMode};current=s
+        fun terminalFallback(raw:List<String?>,error:Int?=null):FinalRecovered?{
+            if(!s.heard||!alive()||follow!=null||s.finished.get()||current!==s)return null
+            return s.partialHistory.recover(raw,s.providerEnded||s.localEndpoint,
+                android.os.SystemClock.elapsedRealtime(),recovery,error)?.also{
+                lastRecovered=true
+                lastRecoveryStable=it.stable
+                lastMusicOnly=it.musicOnly
+            }
+        }
         main.post{
             if(!alive()||s.finished.get()){finish(s,error="취소됨");return@post}
             try{
@@ -165,8 +177,10 @@ internal class GoogleSpeech(private val context:Context,private val window:Voice
                         if(external&&!s.heard&&(code==SpeechRecognizer.ERROR_AUDIO||code==SpeechRecognizer.ERROR_CLIENT||
                             code==SpeechRecognizer.ERROR_RECOGNIZER_BUSY||pipe?.consumed==0))s.pcmError=true
                         if(s.finished.get())return
+                        val fallback=terminalFallback(emptyList(),code)
                         android.util.Log.i("Y700VoiceFinal","route="+route+" callback=error code="+code+
-                            " heard="+s.heard+" usablePartial="+s.commandPartialSeen)
+                            " heard="+s.heard+" usablePartial="+s.commandPartialSeen+" musicOnly="+lastMusicOnly)
+                        if(fallback!=null){finish(s,text=fallback.text);return}
                         finish(s,error=errorMessage(code),noSpeech=noSpeechError(code,s.heard)||
                             (quietMode&&!s.commandPartialSeen&&code in setOf(SpeechRecognizer.ERROR_NO_MATCH,SpeechRecognizer.ERROR_SPEECH_TIMEOUT)))
                     }
@@ -174,19 +188,16 @@ internal class GoogleSpeech(private val context:Context,private val window:Voice
                         if(s.finished.get())return
                         val raw=results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION).orEmpty()
                         val choices=FinalRecognition.choices(raw,::transformed)
-                        val recovered=if(choices.isEmpty()&&s.heard&&alive()&&follow==null)
-                            s.partialHistory.recover(raw,s.providerEnded||s.localEndpoint,android.os.SystemClock.elapsedRealtime(),recovery) else null
+                        val recovered=if(choices.isEmpty())terminalFallback(raw) else null
                         lastAlternatives=choices.drop(1)
-                        lastRecovered=recovered!=null
-                        lastRecoveryStable=recovered?.stable==true
                         android.util.Log.i("Y700VoiceFinal","route="+route+" callback=results raw="+raw.size+
                             " nonblank="+raw.count{!it.isNullOrBlank()}+" usable="+choices.size+
                             " heard="+s.heard+" usablePartial="+s.commandPartialSeen+
                             " providerEnded="+s.providerEnded+" localEndpoint="+s.localEndpoint+
-                            " recovered="+lastRecovered+" stable="+lastRecoveryStable)
+                            " recovered="+lastRecovered+" stable="+lastRecoveryStable+" musicOnly="+lastMusicOnly)
                         val text=choices.firstOrNull()?:recovered?.text
                         if(text.isNullOrBlank()){
-                            // Never act on a single partial. Retry through the existing
+                            // No usable terminal result. Retry through the existing
                             // bounded flow, with a fresh cue after a seamless miss.
                             finish(s,error="음성을 인식하지 못했습니다.",
                                 noSpeech=if(quietMode)!s.commandPartialSeen||raw.all{it.isNullOrBlank()} else !s.heard)

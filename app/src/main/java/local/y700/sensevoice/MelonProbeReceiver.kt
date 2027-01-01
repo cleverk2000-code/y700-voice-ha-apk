@@ -124,7 +124,19 @@ class MelonProbeReceiver:BroadcastReceiver(){
                         }finally{controller.finishVoice();controller.close()}
                     }
                 }else if(method=="retirement_diagnostic"){
-                    val q=MusicRouter.parse(phrase)?.query?:return@Thread
+                    // Fixed allowlisted read-only diagnostic. No playback or HA calls.
+                    val normal=MusicRouter.parse(phrase)?:return@Thread
+                    val ok=listOf(phrase,WakeTranscript.command("아리야 "+phrase,"아리야")).all{line->
+                        listOf<Int?>(null,7,6).all{code->
+                            val history=FinalPartialHistory()
+                            history.observe(line,100)
+                            val hit=history.recover(emptyList(),false,2100,FinalRecoveryMode.COMMAND,code)
+                            hit!=null && hit.musicOnly && MusicRouter.parse(hit.text)==normal
+                        }
+                    }
+                    Log.i("Y700VoiceFinal","MUSIC_HANDOFF ok="+ok+" enabled="+MelonController.enabled(c))
+                    if(!ok)return@Thread
+                    val q=normal.query
                     val controller=MelonController(c)
                     val deadline=SystemClock.elapsedRealtime()+10500L
                     try{controller.probeRetirement(q){SystemClock.elapsedRealtime()<deadline}}
