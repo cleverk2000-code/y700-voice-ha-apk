@@ -317,7 +317,6 @@ jobs:
           fi
           full_version=$(cat "$RUNNER_TEMP/full-version")
           google_tag="google-v$full_version"
-          if [ "$full_version" = 2.7.84 ]; then google_tag="google-v2.7.84-r130"; fi
           if ! gh release view "$google_tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release create "$google_tag" out/Y700-GoogleVoice-*.apk out/Y700-Manager-*.apk out/Y700-Capture-*.apk out/HA-Voice-*.apk out/SHA256SUMS out/SIGNING-CERT-SHA256 --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Y700 Voice $full_version" --notes "Y700 Slideshow and HA Voice; existing signing identity verified."
           fi

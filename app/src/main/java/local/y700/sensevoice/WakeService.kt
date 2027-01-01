@@ -339,8 +339,9 @@ class WakeService:Service(){
                     val natural=if(useLights&&regular==null&&!google.lastRecovered)
                         VoiceUpgrade.naturalLight(recognized,wakeName) else null
                     val lightText=regular?:natural?:contextOn?.let{recognized}
+                    val roomNames=cachedAreas.flatMap{listOf(it.name)+it.aliases}
                     val multi84=follow==null&&!google.lastMusicOnly&&!google.lastRecovered&&Voice84.on(this,"compound_commands")
-                    val media84=if(multi84&&MelonController.enabled(this))CompoundCommandPlanner.positiveMedia(recognized) else null
+                    val media84=if(multi84&&MelonController.enabled(this))CompoundCommandPlanner.positiveMedia(recognized,roomNames) else null
                     val text=media84?:lightText?:recognized
                     Log.i("Y700HaRoute","final light="+(lightText!=null)+" alternatives="+google.lastAlternatives.size)
                     voiceWindow.recognized(text,SystemClock.elapsedRealtime()-t,test)
@@ -348,14 +349,15 @@ class WakeService:Service(){
                     // command pipeline as the provider's ordinary final. Existing
                     // target and music disambiguation below remain authoritative.
                     // A recovered song must never fall through to HA, video or Groq.
-                    val roomNames=cachedAreas.flatMap{listOf(it.name)+it.aliases}
                     if(google.lastMusicOnly && (!MelonController.enabled(this) ||
                         !FinalRecoveryPolicy.songRequest(text,roomNames)))
                         throw RetryableVoice("멜론 재생 요청을 확인하지 못했습니다.")
                     if(multi84&&media84==null&&CompoundCommandSplitter.candidate(text)){
-                        val needsHome=Regex("불|조명|전등|온도|난방|[0-9]도").containsMatchIn(text)
+                        val needsHome=Regex("불|조명|전등|온도|난방|[0-9]도|싱크대|씽크대|식탁|인덕션|무드등|스탠드|간접등").containsMatchIn(text)||
+                            (Regex("켜|꺼|끄|밝혀").containsMatchIn(text)&&!Regex("^(?:음악|노래|멜론|유튜브|가사)").containsMatchIn(text.trim()))
                         val list84=if(needsHome)runCatching{future?.get(9,TimeUnit.SECONDS)}.getOrNull().orEmpty() else emptyList()
-                        val steps=CompoundCommandPlanner.plan(text,list84)?:runCatching{GroqIntentPlanner.plan(this,client,text,list84)}.getOrNull()
+                        val skipGroq=InfoQuestionRouter.parse(text){MusicRouter.areaPrefix(it,roomNames)}!=null||YouTubeRouter.parse(text)!=null
+                        val steps=CompoundCommandPlanner.plan(text,list84)?:if(!skipGroq)runCatching{GroqIntentPlanner.plan(this,client,text,list84)}.getOrNull() else null
                         if(steps!=null){
                             if(steps.any{it.group!=null||it.temperature!=null}&&google.lastAlternatives.any{alt->
                                 val other=CompoundCommandPlanner.plan(alt,list84)
@@ -397,6 +399,8 @@ class WakeService:Service(){
                                 if(!combined.ok&&steps.none{it.info!=null})speak(combined.text)
                                 else if(combined.ok&&steps.all{it.group!=null||it.temperature!=null})
                                     visibleReply(AssistOutcome(combined.text,true,false),steps.all{it.group!=null})
+                                else if(combined.ok&&steps.none{it.info!=null}&&!test&&feature(WakeFeatures.SIMPLE_CUE))
+                                    cues.success{alive.get()}
                             }
                             return
                         }

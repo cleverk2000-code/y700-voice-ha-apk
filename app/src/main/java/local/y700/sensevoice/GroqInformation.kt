@@ -156,8 +156,22 @@ internal class GroqInformation(private val context:Context,private val child:Boo
     fun close(){weather.close();client.dispatcher.cancelAll();client.dispatcher.executorService.shutdown();client.connectionPool.evictAll()}
 }
 
-/** Model may mark grammatical boundaries only. Never accept generated device names, verbs or IDs. */
+/** Model may decompose ambiguous or compound utterances into canonical clauses;
+ * every step is re-validated locally against HA entities, safety filters, and original utterance cues. */
 internal object GroqIntentPlanner {
+    private val lightCue=Regex("켜|꺼|끄|밝혀|소등|점등")
+    private val climateCue=Regex("온도|난방|보일러|[0-9]{2}도")
+    private val mediaCue=Regex("노래|음악|곡|멜론|틀어|재생|들려|볼륨|다음|이전|멈춰|꺼|가사|차트|플레이리스트|재즈|발라드|클래식|팝")
+    private val videoCue=Regex("유튜브|youtube|모르페|morphe",RegexOption.IGNORE_CASE)
+    private val infoCue=Regex("날씨|뉴스|헤드라인|알려|설명|뜻|의미|뭐|무엇|몇|왜|어떻|언제|누구|어디|비교|얼마|추천|요약|정리|원리|비|눈|기온|온도")
+    private const val SYSTEM_PROMPT=
+        "You split a Korean smart-home/media voice utterance into 1 to 3 explicit canonical Korean steps. "+
+        "Return ONLY JSON: {\"steps\":[{\"domain\":\"ha|melon|youtube|info\",\"text\":\"<Korean command>\"}]}. "+
+        "Rules: 1) Only include actions explicitly requested by the user. Never infer unrequested light or heating actions from mood or complaints (for example, '좀 어두운데 잔잔한 재즈 틀어줘' must output ONLY the melon step, no ha step). "+
+        "2) Never output doorlock, security, gas, elevator, or password actions. "+
+        "3) Preserve user-specified order (for 'A 하기 전에 B', output B then A). "+
+        "4) Rewrite each step as a short Korean command such as '거실 불 꺼줘', '안방 온도 23도로 맞춰줘', '아이유 노래 틀어줘', or '오늘 날씨 알려줘'."
+
     fun model(c:Context,alt:Boolean)=if(alt)prefs(c).getString("groq_fallback",null)?:"llama-3.3-70b-versatile"
         else prefs(c).getString("groq_model",null)?:"openai/gpt-oss-20b"
     fun configure(c:Context,b:JSONObject,alt:Boolean){
@@ -166,42 +180,69 @@ internal object GroqIntentPlanner {
         if(!m.startsWith("openai/gpt-oss")){b.remove("reasoning_effort");b.remove("include_reasoning")}
     }
     fun retired(r:Response)=r.code==404||(r.code==400&&r.peekBody(4096).string().contains("model_decommissioned"))
+
+    internal fun validateParsedSteps(rawUtterance:String,rawSteps:List<Pair<String,String>>,targets:List<NamedTarget>):List<Step84>?{
+        val origNorm=NameMatcher.norm(rawUtterance)
+        if(origNorm.isBlank()||origNorm.length>160||CompoundCommandSplitter.unsafe.containsMatchIn(origNorm))return null
+        if(rawSteps.size !in 1..3)return null
+        val rooms=targets.filter{it.domain=="area"}.flatMap{listOf(it.name)+it.aliases}.map{NameMatcher.norm(it)}
+        val validated=mutableListOf<Step84>()
+        val usedLights=mutableSetOf<String>()
+        for((rawDomain,rawText) in rawSteps){
+            val domain=rawDomain.trim().lowercase()
+            val text=rawText.trim()
+            if(domain !in setOf("ha","melon","youtube","info")||text.isBlank()||text.length>80)return null
+            if(CompoundCommandSplitter.unsafe.containsMatchIn(NameMatcher.norm(text)))return null
+            val step=ScoredIntentRouter.choose(text,targets,rooms)?:return null
+            val ok=when(domain){
+                "ha" -> (step.group!=null&&lightCue.containsMatchIn(origNorm))||
+                        (step.temperature!=null&&climateCue.containsMatchIn(origNorm))
+                "melon" -> step.music!=null&&mediaCue.containsMatchIn(origNorm)
+                "youtube" -> step.video!=null&&videoCue.containsMatchIn(origNorm)
+                "info" -> step.info!=null&&infoCue.containsMatchIn(origNorm)
+                else -> false
+            }
+            if(!ok)return null
+            if(step.group?.ids?.any{!usedLights.add(it)}==true)return null
+            validated.add(step)
+        }
+        if(validated.count{it.video!=null||it.music?.action in setOf(MusicAction.PLAY,MusicAction.ARTIST,MusicAction.SEARCH,MusicAction.THEME)}>1)return null
+        return validated
+    }
+
+    internal fun validateSteps(rawUtterance:String,jsonContent:String,targets:List<NamedTarget>):List<Step84>?{
+        val stepsArray=runCatching{JSONObject(jsonContent).optJSONArray("steps")}.getOrNull()?:return null
+        if(stepsArray.length() !in 1..3)return null
+        val pairs=ArrayList<Pair<String,String>>(stepsArray.length())
+        for(i in 0 until stepsArray.length()){
+            val obj=stepsArray.optJSONObject(i)?:return null
+            pairs.add(obj.optString("domain") to obj.optString("text"))
+        }
+        return validateParsedSteps(rawUtterance,pairs,targets)
+    }
+
     fun plan(c:Context,client:OkHttpClient,s:String,targets:List<NamedTarget>):List<Step84>?{
         if(!Voice84.on(c,"groq_planner")||!prefs(c).getBoolean("voice_groq_enabled",true)||
-            CompoundCommandSplitter.unsafe.containsMatchIn(NameMatcher.norm(s))||s.length>150)return null
-        val parts=s.split(Regex("\\s*(?:그리고|그런 다음|그다음에|그 다음에|한 다음에)\\s*"))
-        if(parts.size !in 2..3)return null
+            CompoundCommandSplitter.unsafe.containsMatchIn(NameMatcher.norm(s))||s.length !in 3..160)return null
         val key=GroqKeyVault.get(c)?:return null
-        val tags=parts.map{part->
-            when{
-                Regex("(불|조명|전등).*(꺼|켜)").containsMatchIn(part)->"light"
-                Regex("날씨|뉴스|시간").containsMatchIn(part)->"info"
-                Regex("유튜브").containsMatchIn(part)->"video"
-                Regex("노래|멜론|음악|틀어").containsMatchIn(part)->"music"
-                else->return null
-            }
-        }
-        val body=JSONObject().put("stream",false).put("max_completion_tokens",512)
+        val rooms=targets.filter{it.domain=="area"}.map{it.name}.distinct().take(20)
+        val payload=JSONObject().put("utterance",s.trim()).put("rooms",JSONArray(rooms)).toString()
+        val body=JSONObject().put("stream",false).put("max_completion_tokens",256)
             .put("response_format",JSONObject().put("type","json_object"))
-            .put("messages",JSONArray().put(JSONObject().put("role","system").put("content",
-              "Classify sequential clauses as ha, info, youtube or melon. Return only JSON with steps as array of domain strings in input order."))
-              .put(JSONObject().put("role","user").put("content",tags.joinToString(" then "))))
+            .put("messages",JSONArray()
+                .put(JSONObject().put("role","system").put("content",SYSTEM_PROMPT))
+                .put(JSONObject().put("role","user").put("content",payload)))
         for(alt in listOf(false,true)){
             configure(c,body,alt)
             val req=Request.Builder().url("https://api.groq.com/openai/v1/chat/completions")
                 .header("Authorization","Bearer "+key).post(body.toString().toRequestBody("application/json".toMediaType())).build()
             val call=client.newBuilder().followRedirects(false).followSslRedirects(false).build().newCall(req)
-            call.timeout().timeout(2200,TimeUnit.MILLISECONDS)
-            val result=call.execute().use{r->
+            call.timeout().timeout(2400,TimeUnit.MILLISECONDS)
+            val content=call.execute().use{r->
                 if(!alt&&retired(r))null else if(!r.isSuccessful)return null else
                 JSONObject(r.peekBody(32768).string()).getJSONArray("choices").getJSONObject(0).getJSONObject("message").getString("content")
             }?:continue
-            val steps=JSONObject(result).getJSONArray("steps")
-            val local=CompoundCommandPlanner.plan(s,targets,parts)?:return null
-            if(steps.length()!=local.size)return null
-            return local.takeIf{it.indices.all{i->steps.optString(i)==when{
-                it[i].group!=null->"ha";it[i].music!=null->"melon";it[i].video!=null->"youtube";it[i].info!=null->"info";else->"blocked"
-            }}}
+            return validateSteps(s,content,targets)
         }
         return null
     }

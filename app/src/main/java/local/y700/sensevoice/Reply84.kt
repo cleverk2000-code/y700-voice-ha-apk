@@ -6,6 +6,7 @@ import kotlin.math.abs
 /** Playback writes and capture reads are independent. Only published frames are visible. */
 internal class Reply84 {
     companion object {
+        private const val RING_SIZE=32000
         val playing=ThreadLocal<Reply84>()
         @Volatile var active=false
         @Volatile var pitchMode="android"
@@ -14,8 +15,39 @@ internal class Reply84 {
         @Volatile var failures=0
         @Volatile var delayMs=0
         @Volatile var measured=0
+
+        /** Band-limited stereo-to-16kHz mono downsampler to avoid decimation aliasing into SpeexDSP AEC. */
+        internal fun downsampleMono(pcm:ByteArray,srcRate:Int,outIndex:Long):Short{
+            val totalFrames=pcm.size/4
+            if(totalFrames<=0||srcRate<=0)return 0
+            fun stereoAvg(frameIdx:Int):Double{
+                val f=frameIdx.coerceIn(0,totalFrames-1)
+                val i=f*4
+                val l=(pcm[i].toInt() and 255) or (pcm[i+1].toInt() shl 8)
+                val r=(pcm[i+2].toInt() and 255) or (pcm[i+3].toInt() shl 8)
+                return (l+r)*0.5
+            }
+            val pos=outIndex.toDouble()*srcRate/16000.0
+            if(srcRate<=16000){
+                val base=pos.toInt()
+                val frac=pos-base
+                val v=stereoAvg(base)*(1.0-frac)+stereoAvg(base+1)*frac
+                return v.toInt().coerceIn(-32768,32767).toShort()
+            }
+            val radius=srcRate.toDouble()/16000.0
+            val lo=kotlin.math.ceil(pos-radius).toInt().coerceAtLeast(0)
+            val hi=kotlin.math.floor(pos+radius).toInt().coerceAtMost(totalFrames-1)
+            var sum=0.0
+            var weightSum=0.0
+            for(j in lo..hi){
+                val w=1.0-abs(j-pos)/radius
+                if(w>0.0){sum+=stereoAvg(j)*w;weightSum+=w}
+            }
+            val v=if(weightSum>0.0)sum/weightSum else stereoAvg(pos.toInt())
+            return v.toInt().coerceIn(-32768,32767).toShort()
+        }
     }
-    private val ring=ShortArray(16000)
+    private val ring=ShortArray(RING_SIZE)
     private val frame=ShortArray(320)
     private val stamp=AudioTimestamp()
     private var rate=0
@@ -34,13 +66,16 @@ internal class Reply84 {
         pre=silent;rate=hz;since=System.nanoTime()
     }
     @Synchronized fun write(a:AudioTrack,pcm:ByteArray,written:Long){
-        if(rate==0||bad)return
-        val limit=(written-pre)*16000/rate
-        while(end<limit){
-            val k=(end*rate/16000).toInt()*4
-            fun sample(i:Int)=(pcm[i].toInt() and 255) or (pcm[i+1].toInt() shl 8)
-            ring[(end%16000).toInt()]=((sample(k)+sample(k+2))/2).toShort()
-            end++
+        if(rate==0||bad||pcm.size<4)return
+        val avail=written-pre
+        if(avail>0){
+            val maxFrames=pcm.size/4L
+            val clamped=minOf(avail,maxFrames)
+            val limit=clamped*16000L/rate
+            while(end<limit){
+                ring[(end%RING_SIZE).toInt()]=downsampleMono(pcm,rate,end)
+                end++
+            }
         }
         if(!runCatching{a.getTimestamp(stamp)}.getOrDefault(false)||stamp.framePosition<=0)return
         val pos=stamp.nanoTime-(stamp.framePosition-pre)*1000000000L/rate
@@ -57,9 +92,9 @@ internal class Reply84 {
             delayMs=((anchor-since)/1000000).toInt()
             cursor=(elapsed-20_000_000)*16/1000000
         }
-        if(cursor<end-16000){fail("overrun");return null}
+        if(cursor<end-RING_SIZE){fail("overrun");return null}
         if(abs((now-anchor)*16/1000000-cursor-320)>1280){fail("jitter");return null}
-        for(i in frame.indices)frame[i]=if(cursor+i<end)ring[((cursor+i)%16000).toInt()] else 0
+        for(i in frame.indices)frame[i]=if(cursor+i<end)ring[((cursor+i)%RING_SIZE).toInt()] else 0
         cursor+=320
         return frame
     }

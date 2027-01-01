@@ -58,6 +58,22 @@ class Location84Test {
                 db.execSQL("DELETE FROM minute_labels WHERE minute_utc=$m")
                 db.execSQL("INSERT INTO points VALUES($m,37514500,127105900)")
                 assertNotNull(FotooLocationDb.lookupInDb(null,db,m,0,null))
+                // US DST (San Francisco PDT UTC-7 = -420 min) overseas offset lookup
+                val dstKst=1721019600L // 2024-07-15 14:00 KST -> 05:00 UTC
+                val sfUtc=FotooLocationDb.shiftedMinuteForOffset(dstKst,-420) // 2024-07-15 21:00 UTC
+                val usIndex=FotooCountry.read(run{
+                    val buf=java.io.ByteArrayOutputStream()
+                    java.util.zip.GZIPOutputStream(buf).use{it.write("US\t-125,32,-114,32,-114,42,-125,42,-125,32\n".toByteArray())}
+                    buf.toByteArray().inputStream()
+                })
+                db.execSQL("INSERT INTO points VALUES($sfUtc,37774900,-122419400)")
+                db.execSQL("INSERT INTO minute_labels VALUES($sfUtc,'금문교',1)")
+                val sfRes=FotooLocationDb.lookupInDb(null,db,dstKst,0,usIndex)
+                assertTrue("Expected US DST label, got $sfRes",sfRes?.contains("금문교")==true)
+                // Same-minute conflicting labels must remain suppressed (never fall through to overseas)
+                val conflictMin=1721106000L
+                db.execSQL("INSERT INTO minute_labels VALUES($conflictMin,NULL,2)")
+                assertNull(FotooLocationDb.lookupInDb(null,db,conflictMin,0,usIndex))
             }
         }finally{f.delete()}
     }
@@ -66,5 +82,17 @@ class Location84Test {
         val geo=FotooCountry.read(f.inputStream())
         assertEquals("서울 송파구",geo.codeAt(37.5145,127.1059))
         assertEquals("경기 성남시",geo.codeAt(37.4200,127.1267))
+        // Wirye border check: Songpa-side Wirye vs Seongnam-side Wirye
+        assertEquals("서울 송파구",geo.codeAt(37.4795,127.1430))
+        assertEquals("경기 성남시",geo.codeAt(37.4680,127.1415))
+    }
+    @Test fun groqJsonValidation(){
+        val targets=listOf(NamedTarget("area:r0","거실","area",areaId="r0"),NamedTarget("light.l0","거실 조명","light",areaId="r0"))
+        val okJson="""{"steps":[{"domain":"melon","text":"잔잔한 재즈 틀어줘"}]}"""
+        val ok=GroqIntentPlanner.validateSteps("좀 어두운데 잔잔한 재즈 좀 틀어줘",okJson,targets)
+        assertNotNull(ok)
+        assertEquals(1,ok!!.size)
+        val hallucinated="""{"steps":[{"domain":"ha","text":"거실 불 켜줘"},{"domain":"melon","text":"잔잔한 재즈 틀어줘"}]}"""
+        assertNull(GroqIntentPlanner.validateSteps("좀 어두운데 잔잔한 재즈 좀 틀어줘",hallucinated,targets))
     }
 }
