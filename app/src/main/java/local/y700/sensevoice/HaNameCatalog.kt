@@ -13,6 +13,8 @@ internal class HaNameCatalog(private val client:OkHttpClient){
     fun fetch(origin:String,token:String):List<NamedTarget>{
         val done=CountDownLatch(1)
         val results=HashMap<Int,Any>()
+        val detailsReady=CountDownLatch(1)
+        val details=java.util.concurrent.atomic.AtomicReference<JSONObject>()
         var failure:String?=null
         var names:List<NamedTarget>?=null
         val ws=client.newWebSocket(Request.Builder().url(origin.replaceFirst("https://","wss://")+"/api/websocket").build(),object:WebSocketListener(){
@@ -27,9 +29,29 @@ internal class HaNameCatalog(private val client:OkHttpClient){
                         }
                         "result"->{
                             val id=obj.optInt("id")
+                            if(id==6){
+                                if(obj.optBoolean("success"))details.set(obj.optJSONObject("result"))
+                                detailsReady.countDown()
+                                return
+                            }
                             if(id !in 1..5)return
                             check(obj.optBoolean("success")){"HA 이름 목록 조회 실패"}
                             results[id]=obj.get("result")
+                            if(id==1){
+                                // The compact registry omits aliases. Pipeline one optional
+                                // bulk read with the other requests, scoped to Assist.
+                                val raw=results[1] as JSONObject
+                                val ex=raw.optJSONObject("exposed_entities")?:raw
+                                val ids=JSONArray()
+                                val keys=ex.keys()
+                                while(keys.hasNext()){
+                                    val key=keys.next()
+                                    if(ex.optJSONObject(key)?.optBoolean("conversation")==true)ids.put(key)
+                                }
+                                if(ids.length()==0||!webSocket.send(JSONObject().put("id",6)
+                                    .put("type","config/entity_registry/get_entries").put("entity_ids",ids).toString()))
+                                    detailsReady.countDown()
+                            }
                             if(results.size==5){
                                 names=parse(results[1] as JSONObject,results[2] as JSONArray,results[3] as JSONArray,results[4] as JSONArray,results[5] as JSONArray)
                                 done.countDown()
@@ -44,7 +66,17 @@ internal class HaNameCatalog(private val client:OkHttpClient){
         socket=ws
         try{
             check(done.await(8,TimeUnit.SECONDS)){"HA 이름 조회 시간 초과"}
-            return names?:error(failure?:"HA 이름 목록 없음")
+            val base=names?:error(failure?:"HA 이름 목록 없음")
+            detailsReady.await(350,TimeUnit.MILLISECONDS)
+            val extra=details.get()
+            val targets=if(extra==null)base else base.map{t->
+                val row=extra.optJSONObject(t.id)
+                if(row==null||row.optString("entity_id",t.id)!=t.id)t
+                else t.copy(aliases=(t.aliases+aliases(row)).distinct())
+            }
+            android.util.Log.i("Y700HaRoute","catalog="+targets.size+" bulk="+(extra!=null)+
+                " aliased="+targets.count{it.aliases.isNotEmpty()})
+            return targets
         }finally{socket=null;ws.cancel()}
     }
     companion object{
