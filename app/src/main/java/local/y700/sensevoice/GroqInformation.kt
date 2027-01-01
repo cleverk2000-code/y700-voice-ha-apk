@@ -57,7 +57,7 @@ internal class GroqInformation(private val context:Context,private val child:Boo
         }
         val body=JSONObject().put("model","openai/gpt-oss-20b").put("reasoning_effort","low")
             .put("stream",true).put("include_reasoning",false).put("max_completion_tokens",512)
-            .put("messages",JSONArray().put(JSONObject().put("role","system").put("content",if(child) base+" 초등학생에게 친근하게 말해요. 쉬운 말로 먼저 답하고 과학이나 자연은 주변에서 볼 수 있는 예를 들어요. 영어 단어는 우리말 뜻과 아주 짧은 영어 예문을 들려줘요. 위험한 실험은 따라 하도록 안내하지 마세요." else base))
+            .put("messages",JSONArray().put(JSONObject().put("role","system").put("content",if(child) base+" 초등학생에게 친근하게 말해요. 쉬운 말로 먼저 답하고 과학이나 자연은 주변에서 볼 수 있는 예를 들어요. 영어 단어 질문은 한글 발음으로 물어도 정확한 영어 철자를 먼저 쓰고 우리말 뜻과 초등학생용 아주 짧은 영어 예문 한 문장을 함께 알려줘요. 위험한 실험은 따라 하도록 안내하지 마세요." else base))
                 .put(JSONObject().put("role","user").put("content",JSONObject().put("question",query)
                     .put("public_data",JSONArray(facts)).toString())))
         GroqIntentPlanner.configure(context,body,false)

@@ -8,15 +8,11 @@ import android.content.pm.ServiceInfo
 import android.media.*
 import android.os.*
 import android.util.Log
-import io.homeassistant.companion.android.microwakeword.MicroWakeWord
 import okhttp3.*
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
-import java.nio.ByteBuffer
-import java.nio.ByteOrder
 import java.util.Locale
-import java.util.Random
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
@@ -35,6 +31,7 @@ class WakeService:Service(){
         @Volatile var testMicSecondPercent:Int?=null
         private val tuningRevision=java.util.concurrent.atomic.AtomicInteger()
         fun reloadTuning(){tuningRevision.incrementAndGet()}
+        internal fun tuningRevision()=tuningRevision.get()
     }
     private val alive=AtomicBoolean(false)
     private lateinit var voiceWindow:VoiceWindow
@@ -638,31 +635,8 @@ class WakeService:Service(){
         }finally{speechBusy=false}
     }
 
-    private fun openWakeDetector(nabu:Boolean,phrase:String,sensitivity:Int,helper:Boolean,strict:Boolean=false):LocalWakeDetector{
-        if(nabu){
-            val raw=assets.open("okay_nabu.tflite").use{it.readBytes()}
-            val model=ByteBuffer.allocateDirect(raw.size).order(ByteOrder.nativeOrder()).apply{put(raw);rewind()}
-            val wake=MicroWakeWord(model,10,WakeTuning.nabuThreshold(sensitivity),5)
-            try{val noise=Random(42);repeat(400){wake.processAudio(ShortArray(160){(noise.nextGaussian()*25).toInt().toShort()})}}
-            catch(e:Throwable){wake.close();throw e}
-            return object:LocalWakeDetector{
-                override fun detect(pcm:ShortArray)=wake.processAudio(pcm)
-                override fun reset(){wake.reset()}
-                override fun close(){wake.close()}
-            }
-        }
-        val primary=SherpaWakeDetector(this,phrase,sensitivity)
-        if(!helper)return primary
-        val trained=runCatching{AriyaEmbeddedDetector.create(this,sensitivity)}
-            .onSuccess{if(!strict)Log.i("Y700Ariya","Local supplement ready; primary Sherpa unchanged")}
-            .onFailure{if(!strict)Log.w("Y700Ariya","Helper unavailable; primary Sherpa remains active ("+it.javaClass.simpleName+")")}
-            .getOrNull()
-        if(strict&&trained==null){
-            runCatching{primary.close()}
-            error("두 채널을 같은 호출어 모델로 준비하지 못했습니다.")
-        }
-        return if(trained!=null)AriyaWakeDetector(primary,trained) else primary
-    }
+    private fun openWakeDetector(nabu:Boolean,phrase:String,sensitivity:Int,helper:Boolean,strict:Boolean=false):LocalWakeDetector=
+        WakeDetectorFactory.open(this,nabu,phrase,sensitivity,helper,strict)
     private val recovery=WakeRecovery()
     private var beamSource=MediaRecorder.AudioSource.UNPROCESSED
     private var lastRoute=0
