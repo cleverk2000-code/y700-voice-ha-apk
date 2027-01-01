@@ -61,6 +61,57 @@ internal class SherpaWakeDetector(context:Context,phrase:String,sensitivity:Int)
     }
     private var stream=try{processor.createStream()}catch(e:Throwable){processor.release();throw e}
     private val buffer=FloatArray(320)
+    private val tempo=WakeTempo()
+    private var alternate:com.k2fsa.sherpa.onnx.OnlineStream?=null
+    private var enabled=true
+
+    private fun endAlternate(){
+        val old=alternate
+        alternate=null
+        old?.release()
+    }
+
+    // Reuse the model, never the primary decoder state. Only the canonical
+    // keyword can trigger via this path, with its original score threshold.
+    private fun tempoHit():Boolean{
+        if(!enabled)return false
+        try{
+            tempo.push(buffer)
+            if(!tempo.active()){
+                endAlternate()
+                return false
+            }
+            if(tempo.start()){
+                endAlternate()
+                alternate=processor.createStream()
+            }
+            val other=alternate ?: return false
+            // Bound catch-up work after opening a 960 ms history window.
+            repeat(3){
+                val frame=tempo.poll() ?: return false
+                other.acceptWaveform(frame,16000)
+                while(processor.isReady(other)){
+                    processor.decode(other)
+                    val keyword=processor.getResult(other).keyword
+                    if(keyword=="WAKE0"){
+                        android.util.Log.i("Y700AFE","KWS_TEMPO_HIT")
+                        return true
+                    }
+                    if(keyword.isNotEmpty()){
+                        endAlternate()
+                        tempo.reset()
+                        return false
+                    }
+                }
+            }
+        }catch(e:RuntimeException){
+            enabled=false
+            runCatching{endAlternate()}
+            android.util.Log.w("Y700AFE","Tempo stream disabled: "+e.javaClass.simpleName)
+        }
+        return false
+    }
+
     override fun detect(pcm:ShortArray):Boolean{
         check(pcm.size==buffer.size)
         for(i in pcm.indices)buffer[i]=pcm[i]/32768f
@@ -72,8 +123,15 @@ internal class SherpaWakeDetector(context:Context,phrase:String,sensitivity:Int)
                 return true
             }
         }
-        return false
+        if(!tempoHit())return false
+        reset()
+        return true
     }
-    override fun reset(){stream.release();stream=processor.createStream()}
-    override fun close(){stream.release();processor.release()}
+    override fun reset(){
+        tempo.reset()
+        endAlternate()
+        stream.release()
+        stream=processor.createStream()
+    }
+    override fun close(){endAlternate();stream.release();processor.release()}
 }
