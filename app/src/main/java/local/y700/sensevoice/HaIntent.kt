@@ -58,7 +58,41 @@ internal object HaIntent {
         })}.distinctBy{it.id}.sortedBy{it.id}
         return HaGroup((area?.name?:"집 전체")+" "+(if(key=="전등")"조명" else key),matching.map{it.id},matching.filter{it.available}.map{it.id}.toSet(),p.on)
     }
+    // Normalize only a complete light command. Never turn a partial, a
+    // negation, or a missing fixture into a room-wide action.
+    private val lightPhrase=Regex("""^(.+?)(불|전등|조명)(?:을|를|은|는)?(켜기|끄기|켜|꺼)(?:줘요?|주세요|라|줄래요?)?$""")
+    fun lightCommand(raw:String,phrase:String):String?{
+        val n=NameMatcher.norm(raw).trimEnd('.','!','?','。','…',',')
+        val wake=NameMatcher.norm(phrase)
+        val body=if(wake.isNotEmpty()&&n.startsWith(wake))
+            n.drop(wake.length).trimStart(',',':','!','·','…','.') else n
+        val m=lightPhrase.matchEntire(body)?:return null
+        val place=m.groupValues[1].replace("씽크대","싱크대")
+        return place+m.groupValues[2]+if(m.groupValues[3].startsWith("켜"))" 켜 줘" else " 꺼 줘"
+    }
+    private val vendor=Regex("""^bestinlights?""")
+    private val lightTail=Regex("""(?:전등|조명|불)$""")
+    fun fixture(text:String,targets:List<NamedTarget>):List<NameChoice>?{
+        val p=power(text)?:return null
+        val noun=lightTail.replace(p.spoken,"")
+        if(noun==p.spoken||noun.isBlank()||targets.any{it.domain=="area"&&AreaControl.exact(noun,it)})return null
+        val scope=splitRoom(noun,targets)
+        val requested=scope?.second?:noun
+        if(requested.isBlank())return null
+        val areas=targets.filter{it.domain=="area"}.associateBy{it.areaId?:it.id.removePrefix("area:")}
+        val hits=targets.filter{t->
+            t.domain=="light"&&!isIndicatorLight(t)&&(scope==null||inRoom(t,scope.first))&&
+            names(t).any{label->
+                val base=vendor.replace(clean(label),"").removeSuffix("switch").replace("씽크대","싱크대")
+                val room=areas[t.areaId]?.let{names(it).map(::clean).filter{a->a.isNotEmpty()&&base.startsWith(a)}.maxByOrNull{it.length}}
+                val local=if(room==null)base else base.drop(room.length).removePrefix("의")
+                listOf(base,local).any{it==requested||lightTail.replace(it,"")==requested}
+            }
+        }.distinctBy{it.id}
+        return hits.takeIf{it.isNotEmpty()}?.map{NameChoice(it,it.name+if(p.on)" 켜 줘" else " 꺼 줘",100)}
+    }
     fun scoped(text:String,targets:List<NamedTarget>,threshold:Int):List<NameChoice>?{
+        fixture(text,targets)?.let{return it}
         val match=NameMatcher.splitCommand(text)?:return null
         val (area,part)=splitRoom(match.first,targets)?:return null
         val scoped=targets.filter{inRoom(it,area)}

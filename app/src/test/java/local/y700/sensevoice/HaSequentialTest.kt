@@ -55,4 +55,41 @@ class HaSequentialTest{
         assertEquals(listOf("light.a","500","light.b","500","read","light.a","500","light.b","500","read"),events)
         assertEquals(ids.toSet(),r.confirmed)
     }
+
+    @Test fun actualKitchenRouting(){
+        val catalog=targets+listOf(area("kitchen","주방"),
+            light("sink","BESTIN Lights 주방 싱크대","kitchen"),
+            light("hob","BESTIN Lights 주방 인덕션","kitchen"),
+            light("table","BESTIN Lights 주방 식탁","kitchen"),
+            light("indicator_light","공기청정기 Indicator Light","kitchen"),
+            NamedTarget("switch.hob","주방 인덕션","switch",areaId="kitchen"))
+        fun parse(raw:String):String {
+            val spoken=requireNotNull(WakeTranscript.command(raw,"아리야"))
+            val text=requireNotNull(HaIntent.lightCommand(spoken,"아리야"))
+            assertNull(YouTubeRouter.parse(text))
+            assertNull(MusicRouter.parse(text,listOf("주방")))
+            return text
+        }
+        for(raw in listOf("아리야 싱크대불켜줘","주방싱크대불켜줘","아리야싱크대 불 켜 줘",
+            "주방 씽크대 불을 켜 주세요.","싱크대 전등 켜줄래요?")){
+            val text=parse(raw)
+            assertNull(HaIntent.group(text,catalog))
+            assertTrue(requireNotNull(HaIntent.power(text)).on)
+            assertEquals("light.sink",HaIntent.scoped(text,catalog,95)?.single()?.target?.id)
+        }
+        val kitchen=requireNotNull(HaIntent.group(parse("주방불켜줘"),catalog))
+        assertEquals(setOf("light.sink","light.hob","light.table"),kitchen.ids.toSet())
+        assertTrue(kitchen.on)
+        for((place,id) in listOf("인덕션" to "hob","식탁" to "table","싱크대" to "sink")){
+            val text=parse("아리야주방 "+place+" 조명 꺼 줘")
+            assertFalse(requireNotNull(HaIntent.power(text)).on)
+            assertEquals("light."+id,HaIntent.scoped(text,catalog,95)?.single()?.target?.id)
+        }
+        val duplicate=catalog+light("other","안방 싱크대","master")
+        assertEquals(2,HaIntent.fixture("싱크대 불 켜줘",duplicate)?.size)
+        assertEquals("light.sink",HaIntent.fixture("주방 싱크대 불 켜줘",duplicate)?.single()?.target?.id)
+        assertNull(HaIntent.fixture("거실 싱크대 불 켜줘",catalog+area("living","거실")))
+        assertNull(HaIntent.lightCommand("주방 불 켜지 마","아리야"))
+        assertNull(HaIntent.lightCommand("싱크대 불 켜고 주방 불은 끄지마","아리야"))
+    }
 }

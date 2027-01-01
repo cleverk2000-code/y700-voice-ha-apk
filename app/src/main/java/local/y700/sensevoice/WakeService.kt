@@ -263,12 +263,13 @@ class WakeService:Service(){
         if(origin!=cachedOrigin||token!=cachedAuth){cachedAreas=emptyList();cachedOrigin=origin;cachedAuth=token}
         val showAreas=prefs(this).getBoolean("voice_show_areas",true)
         val session=voiceWindow.begin(test,if(showAreas)cachedAreas else emptyList(),showAreas)
-        val future=if(origin!=null&&token!=null)catalogWorker.submit<List<NamedTarget>>{
+        fun fetchCatalog()=if(origin!=null&&token!=null)catalogWorker.submit<List<NamedTarget>>{
             val targets=catalog.fetch(origin,token)
             cachedAreas=AreaControl.sorted(targets)
             if(showAreas)voiceWindow.areas(session,cachedAreas)
             targets
         }else null
+        var future=fetchCatalog()
         report("구글 음성인식 시작")
         var retries=0
         var silentCancel=false
@@ -299,7 +300,7 @@ class WakeService:Service(){
                 try{
                     val t=SystemClock.elapsedRealtime()
                     val follow=nextFollow.also{nextFollow=null}
-                    val text=if(follow!=null){
+                    val recognized=if(follow!=null){
                         if(!replyCaptureIdle())return
                         val targets=runCatching{future?.get(2,TimeUnit.SECONDS)}.getOrNull()?:return
                         screenWake.begin()
@@ -327,6 +328,12 @@ class WakeService:Service(){
                         if(!test&&feature(WakeFeatures.STATS))WakeLocalStats.command(seamless)
                         spoken
                     }
+                    val settings=prefs(this)
+                    val wakeName=if(settings.getString(WakeTuning.MODE,WakeTuning.SHERPA)==WakeTuning.NABU)"오케이 나부"
+                        else settings.getString(WakeTuning.PHRASE,WakeTuning.DEFAULT_PHRASE)?:WakeTuning.DEFAULT_PHRASE
+                    val lightText=HaIntent.lightCommand(recognized,wakeName)
+                    val text=lightText?:recognized
+                    Log.i("Y700HaRoute","final light="+(lightText!=null)+" alternatives="+google.lastAlternatives.size)
                     voiceWindow.recognized(text,SystemClock.elapsedRealtime()-t,test)
                     // A completed recovered final is delivered through the same
                     // command pipeline as the provider's ordinary final. Existing
@@ -379,7 +386,7 @@ class WakeService:Service(){
                         if(alive.get()){voiceWindow.answer(reply.text,!reply.ok);speak(reply.text,allowBarge=!test&&reply.ok)}
                         return
                     }
-                    val info=if(prefs(this).getBoolean("voice_groq_enabled",true)&&GroqKeyVault.configured(this))
+                    val info=if(lightText==null&&prefs(this).getBoolean("voice_groq_enabled",true)&&GroqKeyVault.configured(this))
                         InfoQuestionRouter.parse(text){MusicRouter.areaPrefix(it,roomNames)} else null
                     if(info!=null){
                         if(test){
@@ -400,6 +407,8 @@ class WakeService:Service(){
                         voiceWindow.stage("HA 기기 이름 확인 중…")
                         val targets=try{future?.get(9,TimeUnit.SECONDS)?:error("HA 이름 목록 없음")}catch(e:Exception){
                             if(!alive.get())throw e
+                            Log.w("Y700HaRoute","catalog failed "+e.javaClass.simpleName)
+                            if(future?.isDone==true)future=fetchCatalog()
                             throw RetryableVoice("HA 기기 목록을 확인하지 못했습니다.")
                         }
                         val threshold=prefs(this).getInt("name_similarity",80)
@@ -456,6 +465,7 @@ class WakeService:Service(){
                             }
                         }
                         val roomChoices=HaIntent.scoped(text,targets,threshold)
+                        Log.i("Y700HaRoute","scoped candidates="+(roomChoices?.size?:-1))
                         if(roomChoices!=null&&roomChoices.isEmpty()&&HaIntent.power(text)!=null)
                             throw RetryableVoice("해당 구역에서 기기를 찾지 못했습니다.")
                         val choices=roomChoices?.takeIf{it.isNotEmpty()}?:NameMatcher.choices(text,targets,threshold)
@@ -499,6 +509,7 @@ class WakeService:Service(){
                         speak("음성인식 시험에 성공했습니다.")
                         return
                     }
+                    if(!test&&direct==null)Log.i("Y700HaRoute","conversation fallback")
                     val result=direct?.let{sendGroup(it)}?:send(corrected,targetName)
                     if(!alive.get())return
                     if(result.retry){
@@ -526,7 +537,7 @@ class WakeService:Service(){
         }finally{
             opening?.close()
             melon.clearPreview()
-            if(future?.isDone==false){catalog.cancel();future.cancel(true)}
+            if(future?.isDone==false){catalog.cancel();future?.cancel(true)}
             if(!test&&!managedMedia)melon.finishVoice()
             voiceWindow.finish(immediate=silentCancel);screenWake.finish()
         }
@@ -1167,7 +1178,9 @@ class WakeService:Service(){
         val url=remoteUrl(prefs(this).getString("remote_url",DEFAULT_HA_URL)?:"")?:error("HA 주소 없음")
         val token=AuthVault.get(this,url)?:error("HA 인증 필요")
         voiceWindow.stage(group.label+" 순차 제어 중…")
+        Log.i("Y700HaRoute","direct count="+group.ids.size+" available="+group.available.size)
         val result=HaTransport(client,url,token,{alive.get()}){request=it}.power(group)
+        Log.i("Y700HaRoute","confirmed="+(result.confirmed?.size?:-1)+" retried="+result.retried.size)
         return AssistOutcome(result.reply(group.label,group.on),result.confirmed?.size==group.ids.size,false)
     }
     private fun send(text:String,targetName:String?):AssistOutcome{
