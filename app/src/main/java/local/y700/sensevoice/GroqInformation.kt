@@ -190,7 +190,7 @@ internal object GroqIntentPlanner {
             configure(c,body,alt)
             val req=Request.Builder().url("https://api.groq.com/openai/v1/chat/completions")
                 .header("Authorization","Bearer "+key).post(body.toString().toRequestBody("application/json".toMediaType())).build()
-            val call=client.newCall(req)
+            val call=client.newBuilder().followRedirects(false).followSslRedirects(false).build().newCall(req)
             call.timeout().timeout(2200,TimeUnit.MILLISECONDS)
             val result=call.execute().use{r->
                 if(!alt&&retired(r))null else if(!r.isSuccessful)return null else

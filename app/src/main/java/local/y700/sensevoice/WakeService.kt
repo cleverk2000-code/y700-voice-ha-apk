@@ -340,7 +340,7 @@ class WakeService:Service(){
                         VoiceUpgrade.naturalLight(recognized,wakeName) else null
                     val lightText=regular?:natural?:contextOn?.let{recognized}
                     val multi84=follow==null&&!google.lastMusicOnly&&!google.lastRecovered&&Voice84.on(this,"compound_commands")
-                    val media84=if(multi84)CompoundCommandPlanner.positiveMedia(recognized) else null
+                    val media84=if(multi84&&MelonController.enabled(this))CompoundCommandPlanner.positiveMedia(recognized) else null
                     val text=media84?:lightText?:recognized
                     Log.i("Y700HaRoute","final light="+(lightText!=null)+" alternatives="+google.lastAlternatives.size)
                     voiceWindow.recognized(text,SystemClock.elapsedRealtime()-t,test)
@@ -357,6 +357,10 @@ class WakeService:Service(){
                         val list84=if(needsHome)runCatching{future?.get(9,TimeUnit.SECONDS)}.getOrNull().orEmpty() else emptyList()
                         val steps=CompoundCommandPlanner.plan(text,list84)?:runCatching{GroqIntentPlanner.plan(this,client,text,list84)}.getOrNull()
                         if(steps!=null){
+                            if(steps.any{it.group!=null||it.temperature!=null}&&google.lastAlternatives.any{alt->
+                                val other=CompoundCommandPlanner.plan(alt,list84)
+                                other!=null&&other.map{it.group?.ids to it.group?.on}!=steps.map{it.group?.ids to it.group?.on}
+                            })throw RetryableVoice("조명 위치와 동작을 다시 말씀해 주세요.")
                             if(test){voiceWindow.answer("복합 명령 "+steps.size+"개 · 시험 모드");return}
                             if(steps.any{it.music!=null}&&!MelonController.enabled(this))throw RetryableVoice("멜론을 사용할 수 없습니다.")
                             if(steps.any{it.info!=null}&&(!prefs(this).getBoolean("voice_groq_enabled",true)||!GroqKeyVault.configured(this)))
@@ -892,6 +896,7 @@ class WakeService:Service(){
                         nextCheck=now+1200L
                     }
                     val event=presence.observe(front.input)
+                    if(trial==null)front.reply84=Probe84.ref
                     try{front.advance(StereoCheckReceiver.busy.get())}catch(_:Exception){throw WakeRouteFailure(WakeRouteIssue.NATIVE_PROCESS)}
                     if(micFrames<Int.MAX_VALUE)micFrames++
                     if(profile==WakeFrontEndProfile.BEAMFORM&&front.pairEvidence&&!micPairEvidence){
@@ -934,6 +939,7 @@ class WakeService:Service(){
                     if(adaptive)ambient.adapt(front.output,voiced)
                     val candidate=detector.detect(front.output) ||
                         (trial==null && front.rawBeam?.let{detector.supplement(it,front.output,front.speechProb,front.snrTenths)}==true)
+                    if(Probe84.ref!=null){if(candidate)Probe84.hits++;continue}
                     if(front.decide(candidate)){
                         if(trial==null&&current()){
                             roomNoiseDb=ambient.noiseDb()

@@ -113,6 +113,7 @@ internal class VoiceTtsRouter(context: Context) {
             if (lang == "en" && it.locale.country == "US") 1 else 0
         }.thenBy { it.quality })
     }
+    internal var probePitch:Float?=null
     @Synchronized fun synthesize(text: String, target: File): Boolean {
         if (!active.get() || text.isBlank()) return false
         val parts = SpeechParts.split(text)
@@ -157,6 +158,7 @@ internal class VoiceTtsRouter(context: Context) {
             val started = SystemClock.elapsedRealtime()
             try {
                 if (e.setVoice(v) != TextToSpeech.SUCCESS) continue
+                probePitch?.let{e.setPitch(it)}
                 e.setSpeechRate(VoiceTtsOptions.rate(app) / 100f)
                 target.writeBytes(byteArrayOf())
                 job = task

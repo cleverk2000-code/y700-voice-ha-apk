@@ -9,7 +9,7 @@ internal object CompoundCommandSplitter {
         "줄이" to "줄여","올리" to "높여","높이" to "높여","내리" to "줄여","맞추" to "맞춰",
         "재생하" to "재생해","알려주" to "알려","켜주" to "켜","꺼주" to "꺼","틀어주" to "틀어","열" to "열어","닫" to "닫아")
     private val link=Regex("("+end.keys.joinToString("|")+")(고서?|기\\s*전에)\\s*[,，]?\\s*")
-    val unsafe=Regex("말고|빼고|제외|하지마|지마|지말|말아|취소|분뒤|시간뒤|예약|도어락|잠금|현관|보안|가스|엘리베이터|비밀번호")
+    val unsafe=Regex("아니|말고|빼고|제외|하지마|지마|지말|말아|취소|분뒤|시간뒤|예약|도어락|잠금|현관|보안|가스|엘리베이터|비밀번호")
     fun candidate(s:String)=link.containsMatchIn(s)||Regex("이?랑|(?:하고|와|과).*(?:불|조명|전등)|도\\s*[^ ]+\\s*\\d+도|그리고|다음에").containsMatchIn(s)
     fun split(s:String):List<String>{
         val matches=link.findAll(s).toList()
@@ -37,7 +37,7 @@ internal object KoreanContextResolver {
         for(raw in parts){
             var n=NameMatcher.norm(raw)
             if(power.isNotEmpty()&&n.endsWith("도")&&n.dropLast(1) in rooms)n=n.dropLast(1)+"불"+power+"줘"
-            if(power.isNotEmpty()&&n.matches(Regex(".+(은|는)(켜|꺼)줘?")))n=n.replace(Regex("(은|는)(켜|꺼)"),"불$2")
+            if((power.isNotEmpty()||parts.any{light.matches(NameMatcher.norm(it))})&&n.matches(Regex(".+(은|는)(켜|꺼)줘?")))n=n.replace(Regex("(은|는)(켜|꺼)"),"불$2")
             if(room.isNotEmpty()&&Regex("^(온도|난방|[0-9]{2}도)").containsMatchIn(n))n=room+n
             val m=light.matchEntire(n)
             if(m!=null){
@@ -92,6 +92,8 @@ internal object CompoundCommandPlanner {
         val parts=KoreanContextResolver.expand(segments?:CompoundCommandSplitter.split(text),rooms)
         if(parts.size !in 2..3||parts.any{it.isBlank()})return null
         val actions=parts.map{ScoredIntentRouter.choose(it,targets,rooms)?:return null}
+        val used=mutableSetOf<String>()
+        if(actions.any{step->step.group?.ids?.any{!used.add(it)}==true})return null
         if(actions.count{it.video!=null||it.music?.action in setOf(MusicAction.PLAY,MusicAction.ARTIST,MusicAction.SEARCH,MusicAction.THEME)}>1)return null
         return actions
     }

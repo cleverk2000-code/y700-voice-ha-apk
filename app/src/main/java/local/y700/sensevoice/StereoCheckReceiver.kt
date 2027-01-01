@@ -15,6 +15,16 @@ class StereoCheckReceiver:BroadcastReceiver(){
         @Volatile private var again=0L
     }
     override fun onReceive(context:Context,intent:Intent){
+        if(intent.action=="local.y700.REPLY84"){
+            if(!WakeService.running||WakeService.micPath!="beamform"||SystemClock.elapsedRealtime()<again||!busy.compareAndSet(false,true))return
+            again=SystemClock.elapsedRealtime()+90000
+            val app=context.applicationContext
+            thread(name="voice84-local-probe"){
+                try{Probe84.run(app)}catch(e:Exception){Log.w("Y700AFE","AFE_REPLY error="+e.javaClass.simpleName)}
+                finally{busy.set(false)}
+            }
+            return
+        }
         if(intent.action!="local.y700.STEREO_CHECK"||!WakeService.running||
             WakeService.micPath!="beamform"||SystemClock.elapsedRealtime()<again||
             !busy.compareAndSet(false,true))return
@@ -77,5 +87,43 @@ class StereoCheckReceiver:BroadcastReceiver(){
                 phase="idle";busy.set(false);token.finish()
             }
         }
+    }
+}
+
+internal object Probe84 {
+    @Volatile var ref:Reply84?=null
+    @Volatile var hits=0
+    fun run(c:Context){
+        val audio=c.getSystemService(AudioManager::class.java)
+        check(!audio.isMusicActive&&audio.mode==AudioManager.MODE_NORMAL&&RoutedVoiceAudio.mode(c)==RoutedVoiceAudio.INTERNAL)
+        val player=RoutedVoiceAudio(c)
+        val tts=VoiceTtsRouter(c)
+        val file=java.io.File.createTempFile("probe84-",".wav",c.cacheDir)
+        try{
+            check(tts.awaitReady(4500))
+            for((i,line) in listOf("지금은 목소리를 확인하고 있습니다.","영어로 사과는 apple 입니다.").withIndex()){
+                tts.probePitch=1f
+                check(tts.synthesize(line,file))
+                val pcm=VoicePcmCodec.wave(file.readBytes())
+                tts.probePitch=VoiceTtsOptions.pitch(c)*.01f
+                check(tts.synthesize(line,file))
+                val pitched=VoicePcmCodec.wave(file.readBytes())
+                Log.i("Y700AFE","AFE_REPLY i=$i engineSame="+pcm.data.contentEquals(pitched.data)+" frames="+pcm.frames+" pitched="+pitched.frames)
+                check(WakeService.running&&audio.mode==AudioManager.MODE_NORMAL)
+                val session=Reply84()
+                hits=0
+                ref=session
+                Reply84.playing.set(session)
+                try{
+                    val begin=SystemClock.elapsedRealtime()
+                    val cpu=android.os.Process.getElapsedCpuTime()
+                    val ok=player.play(pcm,.65f){WakeService.running&&SystemClock.elapsedRealtime()-begin<6500}
+                    Thread.sleep(240)
+                    Log.i("Y700AFE","AFE_REPLY i=$i ok=$ok path="+Reply84.pitchMode+" state="+Reply84.reason+
+                        " frames="+Reply84.measured+" reduction10="+Reply84.erle10+" delay="+Reply84.delayMs+
+                        " hits="+hits+" cpuMs="+(android.os.Process.getElapsedCpuTime()-cpu)+" ms="+(SystemClock.elapsedRealtime()-begin))
+                }finally{ref=null;Reply84.playing.remove();session.stop()}
+            }
+        }finally{file.delete();player.close();tts.close()}
     }
 }

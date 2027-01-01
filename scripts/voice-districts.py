@@ -237,7 +237,7 @@ for f in json.load(open(sys.argv[1]))['features']:
     label=names[p['ADM1_NAME']+'/'+p['shapeName'].split('-')[0]]
     g=shape(f['geometry'])
     if not g.is_valid:g=g.buffer(0)
-    if label=='광주 광산구' and g.centroid.x<126.55:label='전남 영광군'
+    if p['shapeID']=='91817680B16538338684661':continue  # duplicate Gwangsan-gu in pinned source
     for part in getattr(g,'geoms',[g]):
         if not part.area:continue
         simplified=part.simplify(.00055,preserve_topology=True)
@@ -247,5 +247,5 @@ for f in json.load(open(sys.argv[1]))['features']:
         rows.append(label+'\t'+'|'.join(rings))
 data=gzip.compress(('\n'.join(rows)+'\n').encode(),compresslevel=9,mtime=0)
 print('districts',len(set(r.split('\t')[0] for r in rows)),'bytes',len(data))
-assert len(rows)>=225
+assert len(set(r.split('\t')[0] for r in rows))==228
 open(sys.argv[2],'wb').write(data)

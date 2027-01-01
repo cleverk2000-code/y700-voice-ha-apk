@@ -135,6 +135,7 @@ internal class WakeFrontEnd(val profile:WakeFrontEndProfile):AutoCloseable{
     @JvmOverloads
     fun advance(probe:Boolean=false){
         val beamPcm=beamOutput
+        if(reply84?.bad==true)reply84=null
         beam?.fixed=reply84!=null
         if(beamPcm!=null)requireNotNull(beam).process(input,beamPcm,probe)
         if(beamPcm!=null){

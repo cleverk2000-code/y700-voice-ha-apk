@@ -60,7 +60,7 @@ internal class RoutedVoiceAudio(context:Context){
             if(mode!=SYSTEM&&target==null)return failure("선택한 출력 장치 없음 · 음성 미출력")
             val pcm=source.balancedStereo()
             val session=Reply84.playing.get()
-            val converted=if(pitch!=100&&Voice84.on(c,"pitch_preprocess"))
+            val converted=if(pitch!=100&&(session!=null||Voice84.on(c,"pitch_preprocess")))
                 runCatching{WakeFrontEndNative.pitch84(pcm.data,pcm.rate,pitch)}.getOrNull() else null
             val bytes=converted?:pcm.data
             if(pitch!=100)Reply84.pitchMode=if(converted!=null)"sonic" else "android"

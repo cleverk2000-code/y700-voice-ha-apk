@@ -24,7 +24,8 @@ internal class Reply84 {
     private var end=0L
     private var anchor=0L
     private var stable=0
-    private var bad=false
+    @Volatile var bad=false
+        private set
     private var since=0L
     private var count=0
     private var sum=0L

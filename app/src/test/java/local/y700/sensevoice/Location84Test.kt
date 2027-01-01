@@ -33,6 +33,11 @@ class Location84Test {
                 assertEquals("5",scalar("SELECT count(*) FROM sqlite_master WHERE type='table'"))
                 assertEquals("0",scalar("SELECT count(*) FROM sqlite_master WHERE name='android_metadata'"))
                 assertEquals("home",scalar("SELECT name FROM labels"))
+                db.beginTransaction()
+                try{
+                    db.execSQL("DELETE FROM labels")
+                }finally{db.endTransaction()}
+                assertEquals("home",scalar("SELECT name FROM labels"))
                 for((name,cols) in schema){
                     val sql=scalar("SELECT sql FROM sqlite_master WHERE name='$name'")
                     assertTrue(sql,sql.contains("("+cols+")"))
