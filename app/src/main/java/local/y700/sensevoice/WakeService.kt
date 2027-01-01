@@ -835,12 +835,20 @@ class WakeService:Service(){
                         nextCheck=now+1200L
                     }
                     val event=presence.observe(front.input)
-                    try{front.advance()}catch(_:Exception){throw WakeRouteFailure(WakeRouteIssue.NATIVE_PROCESS)}
+                    try{front.advance(StereoCheckReceiver.busy.get())}catch(_:Exception){throw WakeRouteFailure(WakeRouteIssue.NATIVE_PROCESS)}
                     if(micFrames<Int.MAX_VALUE)micFrames++
                     if(profile==WakeFrontEndProfile.BEAMFORM&&front.pairEvidence&&!micPairEvidence){
                         micPairEvidence=true
                         micStatus=activeInput(profile,trial)+" · 좌우 PCM 차이 확인"
                         Log.i("Y700AFE","AFE_PAIR_DIFFERENT route="+route.id+" variant="+beamVariant)
+                    }
+                    if(trial==null&&profile==WakeFrontEndProfile.BEAMFORM){
+                        front.pairReport?.let{sample->
+                            val stage=StereoCheckReceiver.phase
+                            if(stage!="idle"||micFrames<=300)
+                                Log.i("Y700AFE","AFE_PAIR_STATS stage="+stage+" "+sample.report)
+                            if(!micPairEvidence)micStatus=activeInput(profile,trial)+" · "+sample.state
+                        }
                     }
                     if(front.spatialDegraded)throw WakeRouteFailure(WakeRouteIssue.STEREO_DEGENERATE)
                     when(event){

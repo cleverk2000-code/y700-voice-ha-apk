@@ -125,9 +125,10 @@ internal class WakeFrontEnd(val profile:WakeFrontEndProfile):AutoCloseable{
         handle=WakeFrontEndNative.create(if(beam!=null)1 else profile.channels,profile.suppression)
         check(handle!=0L){"입력 처리기를 초기화하지 못했습니다."}
     }
-    fun advance(){
+    val pairReport get()=beam?.takeIf{it.hasReport}?.health
+    fun advance(probe:Boolean=false){
         val beamPcm=beamOutput
-        if(beamPcm!=null)requireNotNull(beam).process(input,beamPcm)
+        if(beamPcm!=null)requireNotNull(beam).process(input,beamPcm,probe)
         check(handle!=0L&&WakeFrontEndNative.process(handle,beamPcm?:input,output,info)){"입력 처리 중단"}
     }
     fun decide(keyword:Boolean)=verify.feed(channel,info[3]!=0,keyword)

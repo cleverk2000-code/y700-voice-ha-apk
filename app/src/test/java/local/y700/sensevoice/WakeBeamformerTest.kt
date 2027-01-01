@@ -118,4 +118,17 @@ class WakeBeamformerTest {
         assertEquals(48_000,route.sampleRate)
         assertEquals(1,route.reportChannels)
     }
+
+    @Test fun quietIsNotDuplicateAndGainCopiesNeverProveStereo(){
+        val s=StereoHealth()
+        repeat(200){s.add(2.0,2.0,0.0,false,false);s.finishFrame(false)}
+        assertFalse(s.confirmed);assertFalse(s.repeatedCopy)
+        assertTrue(s.state.contains("입력 미약"))
+        repeat(125){s.add(200.0,800.0,400.0,false,true);s.finishFrame(false)}
+        assertTrue(s.repeatedCopy);assertFalse(s.confirmed)
+        repeat(11){s.add(80.0,80.0,8.0,false,true);s.finishFrame(true,3)}
+        assertFalse(s.confirmed);assertFalse(s.repeatedCopy)
+        s.add(80.0,80.0,8.0,false,true);s.finishFrame(true,-2)
+        assertTrue(s.confirmed)
+    }
 }

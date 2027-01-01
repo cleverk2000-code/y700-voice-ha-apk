@@ -38,16 +38,19 @@ internal class WakeBeamformer {
     private var alignment=0.0
     private var spatialGain=1.0
     private var degenerateFrames=0
-    private var contrastFrames=0
+    var health=StereoHealth()
+        private set
+    var hasReport=false
+        private set
     /** Evidence of two non-collinear PCM signals, not a physical mic mapping or a directional SNR test. */
-    val pairEvidence get()=contrastFrames>=12
+    val pairEvidence get()=health.confirmed
     var lag=0
         private set
     var attenuation=1.0
         private set
-    val degraded get()=degenerateFrames>=125 // 2.5 s of active, flat/duplicated input.
+    val degraded get()=degenerateFrames>=125||health.repeatedCopy // 2.5 s of active, flat/duplicated input.
 
-    fun process(input:ShortArray,output:ShortArray){
+    fun process(input:ShortArray,output:ShortArray,probe:Boolean=false){
         require(input.size==CAPTURE_FRAMES*2&&output.size==OUTPUT_FRAMES)
         var peakL=0
         var peakR=0
@@ -70,18 +73,10 @@ internal class WakeBeamformer {
         val invalid=active&&(identical==CAPTURE_FRAMES||minOf(peakL,peakR)==0)
         degenerateFrames=if(invalid)(degenerateFrames+1).coerceAtMost(125) else 0
 
-        if(!pairEvidence){
-            val n=CAPTURE_FRAMES.toDouble()
-            val vl=(ll/n-(sumL/n)*(sumL/n)).coerceAtLeast(0.0)
-            val vr=(rr/n-(sumR/n)*(sumR/n)).coerceAtLeast(0.0)
-            val cross=lr/n-(sumL/n)*(sumR/n)
-            val small=minOf(vl,vr)
-            if(small>=16.0){
-                val residual=small*(1.0-(cross*cross/(vl*vr)).coerceIn(0.0,1.0))
-                // Reject silence, scalar copies, and differences at the quantization floor.
-                if(residual>maxOf(9.0,small*0.01))contrastFrames++
-            }
-        }
+        val n=CAPTURE_FRAMES.toDouble()
+        val vl=(ll/n-(sumL/n)*(sumL/n)).coerceAtLeast(0.0)
+        val vr=(rr/n-(sumR/n)*(sumR/n)).coerceAtLeast(0.0)
+        health.add(vl,vr,lr/n-(sumL/n)*(sumR/n),identical==CAPTURE_FRAMES,active)
         var desired=1.0
         var blend=0.0
         lag=0
@@ -119,6 +114,7 @@ internal class WakeBeamformer {
                 mixed[k]=base+(1.0-mix)*alignment*priorDelta+mix*blend*nextDelta
             }
         }
+        hasReport=health.finishFrame(blend>0,lag,probe)
         previousLag=lag
         alignment=blend
         input.copyInto(previousStereo,0,input.size-previousStereo.size)
@@ -160,6 +156,6 @@ internal class WakeBeamformer {
     fun close(){
         previousStereo.fill(0);previousLag=0;alignment=0.0
         mixed.fill(0.0);diffL.fill(0);diffR.fill(0)
-        spatialGain=1.0;attenuation=1.0;lag=0;degenerateFrames=0;contrastFrames=0
+        spatialGain=1.0;attenuation=1.0;lag=0;degenerateFrames=0;health=StereoHealth();hasReport=false
     }
 }
