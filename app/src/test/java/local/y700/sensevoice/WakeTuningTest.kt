@@ -16,6 +16,18 @@ class WakeTuningTest {
         assertEquals(0.30f,WakeTuning.keywordCutoff("아리야",100),0.001f)
         assertEquals(0.35f,WakeTuning.keywordCutoff("다른호출",100),0.001f)
     }
+    @Test fun distantSpeechLiftAndCloseSpeechLimit(){
+        val gain=FarFieldGain()
+        fun step(x:Int,p:Int,s:Int)=ShortArray(320){if(it%2==0)x.toShort() else (-x).toShort()}
+            .also{gain.apply(it,WakeTuning.gain(12),p,s)}
+        repeat(20){assertTrue(step(25,0,0).last().toInt() in -101..-98)}
+        repeat(8){step(80,75,50)}
+        assertTrue(step(80,75,50).last().toInt() in -960..-930)
+        assertTrue(step(32000,99,200).all{it.toInt() in -30000..30000})
+        assertEquals(0.30f,WakeTuning.variantCutoff("아리야",100,false),0.001f)
+        assertEquals(0.265f,WakeTuning.variantCutoff("아리야",100,true),0.001f)
+        assertEquals(listOf("다른호출"),WakeTuning.variants("다른호출"))
+    }
     @Test fun safetyAndSensitivity(){
         assertEquals(1f,WakeTuning.gain(0),0.0001f)
         assertEquals(32767,WakeTuning.sample(20000,WakeTuning.gain(12)).toInt())
@@ -215,7 +227,8 @@ class WakeTuningTest {
         vocab.bufferedReader().use{
             val tokenizer=HangulWakeTokens(it.lineSequence())
             assertEquals(listOf("▁아","리","야"),tokenizer.encode("아리야"))
-            assertNotNull(tokenizer.encode("아리야아"))
+            val entries=WakeTuning.variants("아리야").map{requireNotNull(tokenizer.encode(it))}
+            assertEquals(4,entries.distinct().size)
             assertEquals(listOf("▁오","케","이","▁나","부"),tokenizer.encode("오케이 나부"))
         }
     }

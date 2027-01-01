@@ -4,6 +4,15 @@ import org.junit.Test
 import org.junit.Assert.*
 
 class WakeInteractionTest {
+    @Test fun longVowelsStayOutOfCommands(){
+        for(w in listOf("아리야","아리야아","아리야 아","아리야아아","아리야아아아")){
+            assertNull(WakeTranscript.command(w,"아리야"))
+            assertEquals("멜론에서 봄날 틀어 줘",WakeTranscript.command(w+"멜론에서 봄날 틀어 줘","아리야"))
+            assertEquals("거실 불 켜줘",WakeTranscript.command(w+" 거실 불 켜줘","아리야"))
+        }
+        assertNull(WakeTranscript.command("아아아","아리야"))
+        assertEquals("아이유 노래 틀어줘",WakeTranscript.command("아리야아 아이유 노래 틀어줘","아리야"))
+    }
     @Test fun quietAndWakeTailKeepReadyBeep(){
         val silent=WakeSuffixGate()
         repeat(WakeSuffixGate.MAX_FRAMES){assertFalse(silent.push(false))}

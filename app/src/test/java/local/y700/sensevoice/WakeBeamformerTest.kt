@@ -39,9 +39,22 @@ class WakeBeamformerTest {
         assertTrue("near-front stays audible",slightlyOff.first>front.first*0.88)
         assertEquals(7,kotlin.math.abs(sideR.second))
         assertEquals(7,kotlin.math.abs(sideL.second))
-        assertTrue("positive side rejection",sideR.first<front.first*0.85)
-        assertTrue("negative side rejection",sideL.first<front.first*0.85)
-        assertTrue("side attenuation never gates to zero",sideR.third>=0.82 && sideL.third>=0.82)
+        assertTrue("positive side remains audible",sideR.first in front.first*0.72..front.first*0.99)
+        assertTrue("negative side remains audible",sideL.first in front.first*0.72..front.first*0.99)
+        assertTrue("side attenuation never gates to zero",sideR.third in 0.94..0.999 && sideL.third in 0.94..0.999)
+    }
+
+    @Test fun wideFrontAndOffAxisConsonants(){
+        val front=apply(0).first
+        for(k in -6..6){
+            val r=apply(k)
+            assertEquals("front trim at "+k,1.0,r.third,1e-6)
+            assertTrue("speech "+k,r.first>front*0.77)
+        }
+        // A 4 kHz tone at 6 samples offset cancels in a simple L+R sum.
+        // Use broadband speech components for a unique correlation peak.
+        fun mix(i:Int)=voice(i)+(6000*sin(2*PI*4000*i/48000)).roundToInt()
+        for(k in listOf(-6,6))assertTrue(apply(k,signal=::mix).first>apply(0,signal=::mix).first*0.65)
     }
 
     @Test fun decimationSuppressesOutOfBandEnergy(){

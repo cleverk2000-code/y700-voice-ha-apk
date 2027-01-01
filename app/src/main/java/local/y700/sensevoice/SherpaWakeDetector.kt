@@ -22,7 +22,9 @@ internal class SherpaWakeDetector(context:Context,phrase:String,sensitivity:Int)
             .bufferedReader(Charsets.UTF_8).use{HangulWakeTokens(it.lineSequence()).encode(phrase)}
     }
     private val processor=run {
-        val pieces=requireNotNull(tokens(context,phrase)){"호출어를 한국어 모델에 등록할 수 없습니다."}
+        val encoder=context.assets.open("$ROOT/pieces.tsv").bufferedReader(Charsets.UTF_8)
+            .use{HangulWakeTokens(it.lineSequence())}
+        val pieces=requireNotNull(encoder.encode(phrase)){"호출어를 한국어 모델에 등록할 수 없습니다."}
         val folder=File(context.noBackupFilesDir,"sherpa-ko-kws-c2430dd").apply{mkdirs()}
         fun model(name:String):String{
             val out=File(folder,name)
@@ -38,13 +40,14 @@ internal class SherpaWakeDetector(context:Context,phrase:String,sensitivity:Int)
         val keywords=File(folder,"keyword.txt")
         val ariya=phrase==WakeTuning.DEFAULT_PHRASE
         val cutoff=WakeTuning.keywordCutoff(phrase,sensitivity)
-        val extended=if(ariya)tokens(context,phrase+"아") else null
-        val entries=listOfNotNull(pieces,extended).distinct()
+        val entries=(listOf(pieces)+WakeTuning.variants(phrase).drop(1).mapNotNull{encoder.encode(it)}).distinct()
         keywords.writeText(entries.mapIndexed{index,seq->
-            val boost=if(ariya && index==0)"1.15" else "1.0"
-            seq.joinToString(" ")+" :"+boost+" #"+String.format(Locale.US,"%.3f",cutoff)+" @WAKE"+index
+            val boost=when{!ariya->"1.0";index==0->"1.15";else->"1.20"}
+            val threshold=WakeTuning.variantCutoff(phrase,sensitivity,index>0)
+            seq.joinToString(" ")+" :"+boost+" #"+String.format(Locale.US,"%.3f",threshold)+" @WAKE"+index
         }.joinToString("\n",postfix="\n"))
-        android.util.Log.i("Y700AFE","KWS_VARIANTS count="+entries.size+" cutoff="+cutoff)
+        android.util.Log.i("Y700AFE","KWS_VARIANTS count="+entries.size+" cutoff="+cutoff+
+            " long="+WakeTuning.variantCutoff(phrase,sensitivity,entries.size>1))
         KeywordSpotter(config=KeywordSpotterConfig(
             featConfig=FeatureConfig(sampleRate=16000,featureDim=80),
             modelConfig=OnlineModelConfig(

@@ -25,6 +25,13 @@ internal object WakeTuning {
         val base=sherpaThreshold(sensitivity)
         return if(phrase==DEFAULT_PHRASE)base-0.05f*sensitivity.coerceIn(0,100)/100f else base
     }
+    fun variants(phrase:String):List<String> = if(phrase==DEFAULT_PHRASE)
+        listOf(phrase,phrase+"아",phrase+"아아",phrase+" 아") else listOf(phrase)
+    fun variantCutoff(phrase:String,sensitivity:Int,extended:Boolean):Float {
+        val base=keywordCutoff(phrase,sensitivity)
+        return if(extended && phrase==DEFAULT_PHRASE)
+            base-0.035f*sensitivity.coerceIn(0,100)/100f else base
+    }
     fun nabuThreshold(sensitivity:Int)=0.95f-0.002f*sensitivity.coerceIn(0,100)
 }
 

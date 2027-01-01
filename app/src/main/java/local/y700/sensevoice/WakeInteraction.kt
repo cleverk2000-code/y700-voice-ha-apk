@@ -93,7 +93,7 @@ internal object WakeTranscript {
     // Internal control result, never sent to HA/Chrome/Groq or shown as speech.
     const val FOLLOW_READY="\u001FWAKE_READY"
     private fun prefix(phrase:String):Regex{
-        val options=if(phrase=="아리야")listOf("아리야아아","아리야아","아리야") else listOf(phrase)
+        val options=if(phrase=="아리야")listOf("아리야아아아아","아리야아아아","아리야아아","아리야아","아리야") else listOf(phrase)
         val patterns=options.map{word->word.trim().filterNot{it.isWhitespace()}.map{Regex.escape(it.toString())}.joinToString("\\s*")}
         return Regex("^(?:"+patterns.joinToString("|")+")(?=$|[\\s,.!?…:·])\\s*[,\\s.!?…:·]*",RegexOption.IGNORE_CASE)
     }
@@ -107,7 +107,7 @@ internal object WakeTranscript {
         "켜","꺼","몇","틀어","재생","볼륨","다음","이전","취소","중단")
     private fun glued(text:String,phrase:String,known:List<String>):String?{
         if(phrase!="아리야")return null
-        val repeat=listOf("아리야아아","아리야아","아리야")
+        val repeat=listOf("아리야 아","아리야아아아아","아리야아아아","아리야아아","아리야아","아리야")
         for(word in repeat){
             if(!text.startsWith(word))continue
             val rest=text.substring(word.length)
@@ -120,14 +120,14 @@ internal object WakeTranscript {
         val prefix=prefix(phrase)
         // A verified KWS hit and the short pre-roll can leave only final syllables.
         // Remove them only at a token boundary. "야간" and "아리야나" are untouched.
-        val clipped=Regex("^(?:리\\s*)?야(?:\\s*아){0,2}(?=$|[\\s,.!?…:·])[,\\s.!?…:·]*")
-        val withoutWake=when{
+        val clipped=Regex("^(?:리\\s*)?야(?:\\s*아){0,4}(?=$|[\\s,.!?…:·])[,\\s.!?…:·]*")
+        val withoutWake=glued(text,phrase,known)?:when{
             prefix.containsMatchIn(text)->prefix.replaceFirst(text,"")
-            else->glued(text,phrase,known)?:if(phrase=="아리야")clipped.replaceFirst(text,"") else text
+            else->if(phrase=="아리야")clipped.replaceFirst(text,"") else text
         }.trim()
         // Do not route a bare or repeatedly recognized wake word as a command.
         val isolated=withoutWake.trim(' ','.','!','?',',','…')
-        if(isolated in setOf("아","야","야아","리야","리야아"))return null
+        if(isolated in setOf("아","야","야아","리야","리야아") || (phrase=="아리야" && isolated.replace(" ","").matches(Regex("아{2,5}"))))return null
         if(withoutWake.none{it.isLetterOrDigit()}||prefix.replaceFirst(withoutWake,"").none{it.isLetterOrDigit()})return null
         return withoutWake
     }

@@ -9,10 +9,9 @@ import kotlin.math.sqrt
 
 /**
  * Broadside beam for the Y700 TB320FC's two microphones approximately 5 cm apart.
- * Screen-front sound is approximately equidistant from the ports: add the two
- * synchronous inputs, not a blindly estimated delay that would steer to noise.
- * A conservative lag/coherence estimate adds gentle broadband attenuation
- * only for clearly off-axis, correlated input. Front/back is not separable.
+ * Keep broadside at unity. For coherent arrivals blend in a delayed copy
+ * of the earlier channel to reduce off-axis comb cancellation. The pair
+ * measures one axis only. Front/back is not separable.
  * 61-tap anti-alias filter (0.625 ms group delay), then 48 kHz -> 16 kHz.
  * No recorded audio, FFT, per-frame allocation, or extra detector confirmation.
  */
@@ -34,6 +33,9 @@ internal class WakeBeamformer {
     private val mixed=DoubleArray(CAPTURE_FRAMES+HISTORY)
     private val diffL=IntArray(CAPTURE_FRAMES)
     private val diffR=IntArray(CAPTURE_FRAMES)
+    private val previousStereo=ShortArray(MAX_LAG*2)
+    private var previousLag=0
+    private var alignment=0.0
     private var spatialGain=1.0
     private var degenerateFrames=0
     private var contrastFrames=0
@@ -81,6 +83,7 @@ internal class WakeBeamformer {
             }
         }
         var desired=1.0
+        var blend=0.0
         lag=0
         if(active&&!invalid){
             val centered=correlation(0)
@@ -90,14 +93,35 @@ internal class WakeBeamformer {
                 val c=correlation(k)
                 if(c>best+1e-6){best=c;lag=k}
             }
-            // About +/-25 degrees from the broadside is deliberately retained.
-            // A close-to-zero or ambiguous peak must NOT attenuate frontal speech.
-            if(abs(lag)>=4&&best>=0.72&&best-centered>=0.055){
-                val displacement=((abs(lag)-3)/4.0).coerceIn(0.0,1.0)
-                val confidence=((best-centered-0.045)/0.14).coerceIn(0.0,1.0)
-                desired=1.0-0.18*displacement*confidence
+            val shift=abs(lag)
+            if(shift>=2 && best>=0.72 && best-centered>=0.055){
+                val confidence=((best-centered-0.045)/0.14).coerceIn(0.0,1.0)*
+                    ((best-0.72)/0.18).coerceIn(0.0,1.0)
+                blend=0.70*confidence
+                // 7*sin(60°) ~= 6.06 samples. Interpolate the edge bin
+                // so that the gentle 6% side trim is not a hard switch.
+                if(shift==MAX_LAG){
+                    val inner=correlation(if(lag>0)6 else -6)
+                    val edge=((best-inner)/0.055).coerceIn(0.0,1.0)
+                    desired=1.0-0.06*edge*confidence
+                }
             }
         }
+        // Positive lag means the right channel arrived later. Delay left.
+        // Crossfade estimates over 5 ms and retain the last 7 stereo pairs.
+        if(blend>0.0 || alignment>0.0){
+            for(i in 0 until CAPTURE_FRAMES){
+                val k=HISTORY+i
+                val base=mixed[k]
+                val mix=((i+1)/240.0).coerceAtMost(1.0)
+                val priorDelta=if(mix<1 && alignment>0)aligned(input,i,previousLag)-base else 0.0
+                val nextDelta=if(blend>0)aligned(input,i,lag)-base else 0.0
+                mixed[k]=base+(1.0-mix)*alignment*priorDelta+mix*blend*nextDelta
+            }
+        }
+        previousLag=lag
+        alignment=blend
+        input.copyInto(previousStereo,0,input.size-previousStereo.size)
         val prior=spatialGain
         spatialGain+=(desired-spatialGain)*(if(desired<spatialGain)0.23 else 0.48)
         attenuation=spatialGain
@@ -114,6 +138,12 @@ internal class WakeBeamformer {
         diffL.fill(0);diffR.fill(0)
     }
 
+    private fun aligned(input:ShortArray,i:Int,delay:Int):Double{
+        val early=if(delay>0)0 else 1
+        val idx=(i-abs(delay))*2+early
+        val a=if(idx<0)previousStereo[previousStereo.size+idx] else input[idx]
+        return (a+input[2*i+1-early])*0.5
+    }
     private fun correlation(delay:Int):Double{
         var xy=0.0
         var xx=0.0
@@ -128,6 +158,7 @@ internal class WakeBeamformer {
         return if(xx>1.0&&yy>1.0)(xy/sqrt(xx*yy)).coerceIn(-1.0,1.0) else 0.0
     }
     fun close(){
+        previousStereo.fill(0);previousLag=0;alignment=0.0
         mixed.fill(0.0);diffL.fill(0);diffR.fill(0)
         spatialGain=1.0;attenuation=1.0;lag=0;degenerateFrames=0;contrastFrames=0
     }
