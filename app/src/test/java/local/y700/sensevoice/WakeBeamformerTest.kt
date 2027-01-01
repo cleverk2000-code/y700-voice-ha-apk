@@ -153,4 +153,14 @@ class WakeBeamformerTest {
             beam.close()
         }
     }
+
+    @Test fun periodicToneDoesNotTriggerSecondarySteering(){
+        for(d in listOf(-1,1)){
+            val beam=WakeBeamformer()
+            val x=ShortArray(1920){ i->
+                (30*sin(2*PI*(i/2-d*(i%2))/12)).roundToInt().toShort()
+            }
+            repeat(8){beam.process(x,ShortArray(320));assertFalse(beam.assisted)}
+        }
+    }
 }

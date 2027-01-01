@@ -3,7 +3,7 @@ package local.y700.sensevoice;
 /** Per-stream secondary delay estimator. Uses a band-limited derivative
  * only for steering. No changes to the samples being mixed. */
 final class SpeechDelay {
-    private static final int M=7, GUARD=10;
+    private static final int M=7, GUARD=16;
     private final int[] a=new int[960], b=new int[960];
     private final double[] scores=new double[2*GUARD+1];
     private int last, votes;
@@ -41,7 +41,7 @@ final class SpeechDelay {
         accepted=candidate=0;
         peak=0;
         for(int d=-GUARD;d<=GUARD;d++){
-            double c=corr(d,18,950);
+            double c=corr(d,24,936);
             scores[d+GUARD]=c;
             if(c>peak){peak=c;candidate=d;}
         }
@@ -52,9 +52,9 @@ final class SpeechDelay {
         for(int d=-GUARD;d<=GUARD;d++)
             if(Math.abs(d-candidate)>2&&scores[d+GUARD]>peak-.065)return reject();
         // Require improvement in both halves, not just around a transient.
-        for(int start=18;start<950;start+=466){
-            double c=corr(candidate,start,start+466);
-            if(c<.37||c-corr(0,start,start+466)<.018)return reject();
+        for(int start=24;start<936;start+=456){
+            double c=corr(candidate,start,start+456);
+            if(c<.37||c-corr(0,start,start+456)<.018)return reject();
         }
         votes=last*candidate>0&&Math.abs(candidate-last)<=1?Math.min(5,votes+1):1;
         last=candidate;
