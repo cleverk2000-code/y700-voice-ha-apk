@@ -1,0 +1,18 @@
+name: District metadata
+on:
+  push:
+    paths: ['.github/workflows/regions.yml']
+permissions: {}
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          curl -fLsS 'https://www.geoboundaries.org/data/snapshots/64c2d8ecd0fe8481558ab931dbeeb8a5f74353ee79406e3b10576d22fb4e03ed/gbOpen/KOR/ADM2/geoBoundaries-KOR-ADM2.geojson' -o korea
+          python3 - <<'PY'
+          import json
+          f=json.load(open("korea"))["features"]
+          for r in sorted(set(p['properties']['ADM1_NAME'] for p in f)):
+              print('MAP',r,','.join(sorted(p['properties']['shapeName'].split('-')[0] for p in f if p['properties']['ADM1_NAME']==r)))
+          PY
+          curl -fsSL https://raw.githubusercontent.com/waywardgeek/sonic/b93885dcb70aae50c6f76b0fe4e0868f029a077e/sonic.h |grep -E 'sonic(SetPitch|ReadShort|WriteShort|CreateStream|FlushStream|SamplesAvailable)'
