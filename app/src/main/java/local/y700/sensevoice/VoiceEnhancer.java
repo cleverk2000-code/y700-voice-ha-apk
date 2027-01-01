@@ -149,6 +149,8 @@ final class VoiceEnhancer {
         echoScale=a/b;
         return r;
     }
+    private final double[] taps=new double[12], referenceBlock=new double[331], residual=new double[320];
+    private int priorOffset=Integer.MIN_VALUE;
     private void project(short[] pcm){
         int base=(frames-1-delay)*320;
         double best=.64,coefficient=0;
@@ -170,8 +172,29 @@ final class VoiceEnhancer {
         }
         if(ab*ab<.64*aa*bb)return;
         coefficient=ab/bb;
-        for(int j=0;j<320;j++)
-            x[j+96]=N*(pcm[j]-.65*coefficient*sample(base+shift+j));
+        // NLMS adapts only after the spectral and waveform coherence checks.
+        int offset=shift-delay*320;
+        if(offset!=priorOffset){
+            java.util.Arrays.fill(taps,0);taps[0]=coefficient;priorOffset=offset;
+        }
+        for(int i=0;i<331;i++)referenceBlock[i]=sample(base+shift+i-11);
+        double total=0;
+        for(int j=0;j<320;j++){
+            double pred=0,norm=10000;
+            for(int k=0;k<taps.length;k++){
+                double u=referenceBlock[j+11-k];pred+=taps[k]*u;norm+=u*u;
+            }
+            double err=pcm[j]-pred;
+            residual[j]=err;total+=err*err;
+            for(int k=0;k<taps.length;k++)taps[k]+=.14*err*referenceBlock[j+11-k]/norm;
+        }
+        boolean better=total<aa-ab*ab/bb;
+        if(!better)priorOffset=Integer.MIN_VALUE;
+        for(int j=0;j<320;j++){
+            double e=better?residual[j]:pcm[j]-coefficient*referenceBlock[j+11];
+            x[j+96]=N*(.35*pcm[j]+.65*e);
+        }
+        java.util.Arrays.fill(referenceBlock,0);java.util.Arrays.fill(residual,0);
     }
     private double sample(int index){
         if(index<0)return 0;

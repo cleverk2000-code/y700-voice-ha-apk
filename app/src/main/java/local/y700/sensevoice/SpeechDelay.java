@@ -63,5 +63,9 @@ final class SpeechDelay {
         // Bound the secondary path to 45% of the mix (20% at one sample).
         return (shift==1?.20:.45)*Math.min(1,(peak-.40)/.38)*Math.min(1,improvement/.18);
     }
+    double fraction(){
+        int k=GUARD+accepted;
+        return SpatialNoise.offset(scores[k-1],scores[k],scores[k+1]);
+    }
     private double reject(){last=votes=0;return 0;}
 }

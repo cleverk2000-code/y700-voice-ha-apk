@@ -163,4 +163,44 @@ class WakeBeamformerTest {
             repeat(8){beam.process(x,ShortArray(320));assertFalse(beam.assisted)}
         }
     }
+
+    @Test fun boundedSpatialAndAdaptivePaths(){
+        val noise=SpatialNoise()
+        assertEquals(0.0,SpatialNoise.offset(.6,.8,.6),1e-6)
+        assertTrue(SpatialNoise.offset(.55,.81,.77) in 0.1..0.45)
+        val p=ShortArray(1920){if(it%2==0) 10 else 30}
+        repeat(40){noise.learn(p,100.0,900.0)}
+        assertEquals(.66,noise.left(4),1e-5)
+        noise.clear()
+        assertEquals(.5,noise.left(4),1e-5)
+        val field=FarField()
+        val frame=ShortArray(320)
+        assertFalse(field.prepare(frame,frame,0,0))
+        frame.fill(32767)
+        assertTrue(field.prepare(frame,frame,60,80))
+        assertTrue(field.clean.all{it in -1f..1f})
+        field.clear()
+        assertTrue(field.raw.all{it==0f})
+    }
+    @Test fun lightContextAndPhoneticConsensusStayScoped(){
+        val t=NamedTarget("light.sink","싱크대","light")
+        val area=NamedTarget("area:kitchen","주방","area")
+        val targets=listOf(t.copy(areaId="kitchen"),area)
+        for(n in listOf("싱크대","주방 싱크대")){
+            assertEquals("light.sink",HaIntent.fixture(n+" 불 켜 줘",targets)?.single()?.target?.id)
+        }
+        assertEquals(listOf(t.id),HaIntent.group("주방 불 켜 줘",targets)?.ids)
+        val decision=VoiceUpgrade.decide("싱크데 불 켜줘",listOf("싱크대 불 켜줘"),"아리야",targets,false)
+        assertEquals(listOf(t.id),decision.plan?.ids)
+        val c=RecentLight()
+        val group=requireNotNull(decision.plan)
+        c.remember(group,1)
+        assertNull(c.take(16000))
+        c.remember(group,100)
+        assertEquals(false,RecentLight.resolve(c.take(200),false,targets,listOf("그거 꺼 줘"))?.on)
+        assertNull(c.take(201))
+        assertNull(RecentLight.resolve(group,false,targets,listOf("그거 켜 줘")))
+        assertNull(RecentLight.resolve(group,false,emptyList(),emptyList()))
+        assertFalse(RecentLight.near("안방1","안방2"))
+    }
 }

@@ -56,6 +56,7 @@ class WakeService:Service(){
     private var lock:PowerManager.WakeLock?=null
     private val client=OkHttpClient.Builder().connectTimeout(8,TimeUnit.SECONDS).readTimeout(20,TimeUnit.SECONDS)
         .writeTimeout(10,TimeUnit.SECONDS).retryOnConnectionFailure(false).followRedirects(false).followSslRedirects(false).build()
+    private val recentLight=RecentLight()
     private val catalog=HaNameCatalog(client)
     private val catalogWorker=java.util.concurrent.Executors.newSingleThreadExecutor()
     @Volatile private var cachedAreas:List<NamedTarget> = emptyList()
@@ -260,7 +261,7 @@ class WakeService:Service(){
         val videoOrigin=if(!test)VideoReturn.foreground(this) else null
         val origin=remoteUrl(prefs(this).getString("remote_url",DEFAULT_HA_URL)?:"")
         val token=origin?.let{AuthVault.get(this,it)}
-        if(origin!=cachedOrigin||token!=cachedAuth){cachedAreas=emptyList();cachedOrigin=origin;cachedAuth=token}
+        if(origin!=cachedOrigin||token!=cachedAuth){recentLight.take(0L);cachedAreas=emptyList();cachedOrigin=origin;cachedAuth=token}
         val showAreas=prefs(this).getBoolean("voice_show_areas",true)
         val session=voiceWindow.begin(test,if(showAreas)cachedAreas else emptyList(),showAreas)
         fun fetchCatalog()=if(origin!=null&&token!=null)catalogWorker.submit<List<NamedTarget>>{
@@ -332,10 +333,12 @@ class WakeService:Service(){
                     val wakeName=if(settings.getString(WakeTuning.MODE,WakeTuning.SHERPA)==WakeTuning.NABU)"오케이 나부"
                         else settings.getString(WakeTuning.PHRASE,WakeTuning.DEFAULT_PHRASE)?:WakeTuning.DEFAULT_PHRASE
                     val useLights=feature(VoiceUpgrade.LIGHTS)&&follow==null&&!google.lastMusicOnly
+                    val previous=if(test)null else recentLight.take(SystemClock.elapsedRealtime())
+                    val contextOn=if(useLights&&!google.lastRecovered&&previous!=null)RecentLight.action(recognized) else null
                     val regular=HaIntent.lightCommand(recognized,wakeName)
                     val natural=if(useLights&&regular==null&&!google.lastRecovered)
                         VoiceUpgrade.naturalLight(recognized,wakeName) else null
-                    val lightText=regular?:natural
+                    val lightText=regular?:natural?:contextOn?.let{recognized}
                     val text=lightText?:recognized
                     Log.i("Y700HaRoute","final light="+(lightText!=null)+" alternatives="+google.lastAlternatives.size)
                     voiceWindow.recognized(text,SystemClock.elapsedRealtime()-t,test)
@@ -347,7 +350,10 @@ class WakeService:Service(){
                     if(google.lastMusicOnly && (!MelonController.enabled(this) ||
                         !FinalRecoveryPolicy.songRequest(text,roomNames)))
                         throw RetryableVoice("멜론 재생 요청을 확인하지 못했습니다.")
-                    val video=YouTubeRouter.parse(text)
+                    val musicEnabledNow=contextOn==null&&MelonController.enabled(this)
+                    val musicTask=if(musicEnabledNow)java.util.concurrent.FutureTask(java.util.concurrent.Callable{MusicRouter.parse(text,roomNames)}) else null
+                    if(musicTask!=null)lookahead.execute(musicTask)
+                    val video=if(contextOn!=null)null else YouTubeRouter.parse(text)
                     if(video!=null){
                         if(test){voiceWindow.answer("유튜브 명령 시험 성공 · 실제 실행 없음");speak("유튜브 명령 인식에 성공했습니다.");return}
                         FrameService.voiceDestination("keep")
@@ -361,7 +367,7 @@ class WakeService:Service(){
                         if(alive.get()){voiceWindow.answer(reply.text,!reply.ok);speak(reply.text,allowBarge=!test&&reply.ok)}
                         return
                     }
-                    val music=if(MelonController.enabled(this))MusicRouter.parse(text,roomNames) else null
+                    val music=if(musicTask==null)null else try{musicTask.get(40,TimeUnit.MILLISECONDS)}catch(_:Exception){musicTask.cancel(false);MusicRouter.parse(text,roomNames)}
                     if(google.lastMusicOnly && music==null)throw RetryableVoice("멜론을 사용할 수 없습니다.")
                     if(music!=null){
                         if(test){voiceWindow.answer("음악 명령 시험 성공 · 실제 실행 없음");speak("음악 명령 인식에 성공했습니다.");return}
@@ -420,7 +426,9 @@ class WakeService:Service(){
                             else VoiceUpgrade.Decision()
                         if(decision.conflict)throw RetryableVoice("조명 위치와 켜기 또는 끄기를 다시 말씀해 주세요.")
                         if(decision.plan!=null)Log.i("Y700HaRoute","light resolution count="+decision.plan.ids.size)
-                        val plan=decision.plan?:HaIntent.group(text,targets)
+                        val plan=if(contextOn!=null) RecentLight.resolve(previous,contextOn,targets,google.lastAlternatives)
+                            ?:throw RetryableVoice("조명 위치를 말씀해 주세요.")
+                            else decision.plan?:HaIntent.group(text,targets)
                         if(plan!=null){
                             if(plan.ids.isEmpty())throw RetryableVoice("해당 구역에 제어할 기기가 없습니다.")
                             val reply=if(test) AssistOutcome(plan.label+" "+plan.ids.size+"개 · 시험 모드",true,false) else sendGroup(plan)
@@ -875,7 +883,8 @@ class WakeService:Service(){
                     ambient.observe(rms,voiced)
                     lead?.append(front.output)
                     if(adaptive)ambient.adapt(front.output,voiced)
-                    val candidate=detector.detect(front.output)
+                    val candidate=detector.detect(front.output) ||
+                        (trial==null && front.rawBeam?.let{detector.supplement(it,front.output,front.speechProb,front.snrTenths)}==true)
                     if(front.decide(candidate)){
                         if(trial==null&&current()){
                             roomNoiseDb=ambient.noiseDb()
@@ -1197,6 +1206,7 @@ class WakeService:Service(){
         Log.i("Y700HaRoute","direct count="+group.ids.size+" available="+group.available.size)
         val result=HaTransport(client,url,token,{alive.get()}){request=it}.power(group)
         Log.i("Y700HaRoute","confirmed="+(result.confirmed?.size?:-1)+" retried="+result.retried.size)
+        if(result.confirmed?.size==group.ids.size)recentLight.remember(group,SystemClock.elapsedRealtime())
         return AssistOutcome(result.reply(group.label,group.on),result.confirmed?.size==group.ids.size,false)
     }
     private fun send(text:String,targetName:String?):AssistOutcome{

@@ -39,7 +39,22 @@ internal object VoiceUpgrade {
         val noun=m.groupValues[1]
         val on=m.groupValues[3].startsWith("켜")
         val goal=exact(noun+" 불 "+(if(on)"켜 줘" else "꺼 줘"),targets)
-        if(goal==null)return Decision(conflict=strict||typo)
+        if(goal==null){
+            if(strict||typo||alternatives.isEmpty()||HaIntent.fixture(first,targets)!=null||
+                targets.any{t->(t.aliases+t.name).any{norm(it)==noun}})return Decision(conflict=strict||typo)
+            var agreed:HaGroup?=null
+            for(alt in alternatives.distinct().take(4)){
+                val command=HaIntent.lightCommand(alt,phrase)?:return Decision()
+                val other=ordinary.matchEntire(norm(command))?:return Decision()
+                if(unsafe.containsMatchIn(norm(alt))||other.groupValues[3].startsWith("켜")!=on)return Decision(conflict=true)
+                if(!RecentLight.near(noun,other.groupValues[1]))return Decision()
+                val plan=exact(command,targets)?:return Decision()
+                if(plan.ids.size!=1||!plan.ids.single().startsWith("light."))return Decision()
+                if(agreed!=null&&agreed.ids!=plan.ids)return Decision(conflict=true)
+                agreed=plan
+            }
+            return Decision(agreed)
+        }
         if(typo&&targets.any{t->(t.aliases+t.name).any{norm(it)==noun+m.groupValues[2]}})return Decision()
         var votes=0
         for(alt in alternatives.distinct().take(4)){

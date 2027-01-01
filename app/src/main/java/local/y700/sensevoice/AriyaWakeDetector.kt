@@ -19,6 +19,11 @@ internal class AriyaWakeDetector(
     private val primary:LocalWakeDetector,
     private var helper:LocalWakeDetector?
 ):LocalWakeDetector {
+    override fun supplement(raw:ShortArray,processed:ShortArray,prob:Int,snr:Int):Boolean{
+        val hit=primary.supplement(raw,processed,prob,snr)
+        if(hit)helper?.reset()
+        return hit
+    }
     val hasHelper get()=helper!=null
     override fun detect(pcm:ShortArray):Boolean {
         if(primary.detect(pcm)) {

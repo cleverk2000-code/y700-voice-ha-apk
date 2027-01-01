@@ -115,6 +115,7 @@ internal class WakeFrontEnd(val profile:WakeFrontEndProfile):AutoCloseable{
     private val beamOutput=if(beam!=null)ShortArray(320) else null
     private val info=IntArray(4)
     private val verify=WakeChannelVerifier(if(beam!=null)1 else profile.channels)
+    val rawBeam get()=beamOutput
     val spatialDegraded get()=beam?.degraded==true
     val pairEvidence get()=beam?.pairEvidence==true
     val channel get()=info[0]
@@ -131,6 +132,7 @@ internal class WakeFrontEnd(val profile:WakeFrontEndProfile):AutoCloseable{
         val beamPcm=beamOutput
         if(beamPcm!=null)requireNotNull(beam).process(input,beamPcm,probe)
         check(handle!=0L&&WakeFrontEndNative.process(handle,beamPcm?:input,output,info)){"입력 처리 중단"}
+        beam?.quiet=speechProb<20&&info[3]==0
     }
     fun decide(keyword:Boolean)=verify.feed(channel,info[3]!=0,keyword)
     override fun close(){

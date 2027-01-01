@@ -33,7 +33,11 @@ internal class WakeBeamformer {
     private val mixed=DoubleArray(CAPTURE_FRAMES+HISTORY)
     private val diffL=IntArray(CAPTURE_FRAMES)
     private val diffR=IntArray(CAPTURE_FRAMES)
-    private val previousStereo=ShortArray(MAX_LAG*2)
+    private val previousStereo=ShortArray((MAX_LAG+1)*2)
+    private var oldFraction=0.0
+    private var oldWeight=0.5
+    private val spatial=SpatialNoise()
+    var quiet=false
     private var previousLag=0
     private var alignment=0.0
     private val speechDelay=SpeechDelay()
@@ -116,6 +120,13 @@ internal class WakeBeamformer {
             }
             if(probe)health.observeDelay(speechDelay.candidate,speechDelay.peak,speechDelay.improvement,assisted)
         }else speechDelay.reset()
+        if(quiet&&!invalid)spatial.learn(input,vl,vr)
+        val weight=if(blend>0)spatial.left(lag) else 0.5
+        val fraction=when{
+            blend==0.0||abs(lag)==MAX_LAG->0.0
+            assisted->speechDelay.fraction()
+            else->SpatialNoise.offset(correlation(lag-1),correlation(lag),correlation(lag+1))
+        }
         // Positive lag means the right channel arrived later. Delay left.
         // Crossfade estimates over 5 ms and retain the last 7 stereo pairs.
         if(blend>0.0 || alignment>0.0){
@@ -123,13 +134,13 @@ internal class WakeBeamformer {
                 val k=HISTORY+i
                 val base=mixed[k]
                 val mix=((i+1)/240.0).coerceAtMost(1.0)
-                val priorDelta=if(mix<1 && alignment>0)aligned(input,i,previousLag)-base else 0.0
-                val nextDelta=if(blend>0)aligned(input,i,lag)-base else 0.0
+                val priorDelta=if(mix<1 && alignment>0)aligned(input,i,previousLag,oldFraction,oldWeight)-base else 0.0
+                val nextDelta=if(blend>0)aligned(input,i,lag,fraction,weight)-base else 0.0
                 mixed[k]=base+(1.0-mix)*alignment*priorDelta+mix*blend*nextDelta
             }
         }
         hasReport=health.finishFrame(blend>0,lag,probe)
-        previousLag=lag
+        previousLag=lag;oldFraction=fraction;oldWeight=weight
         alignment=blend
         input.copyInto(previousStereo,0,input.size-previousStereo.size)
         val prior=spatialGain
@@ -148,11 +159,14 @@ internal class WakeBeamformer {
         diffL.fill(0);diffR.fill(0)
     }
 
-    private fun aligned(input:ShortArray,i:Int,delay:Int):Double{
+    private fun aligned(input:ShortArray,i:Int,delay:Int,f:Double,left:Double):Double{
         val early=if(delay>0)0 else 1
         val idx=(i-abs(delay))*2+early
         val a=if(idx<0)previousStereo[previousStereo.size+idx] else input[idx]
-        return (a+input[2*i+1-early])*0.5
+        val neighbor=idx+(if((delay>0)==(f>0)) -2 else 2)
+        val b=if(neighbor<0)previousStereo[previousStereo.size+neighbor] else input[neighbor]
+        val w=if(early==0)left else 1.0-left
+        return (a+(b-a)*abs(f))*w+input[2*i+1-early]*(1.0-w)
     }
     private fun correlation(delay:Int):Double{
         var xy=0.0
@@ -169,7 +183,7 @@ internal class WakeBeamformer {
     }
     fun close(){
         speechDelay.reset();assisted=false
-        previousStereo.fill(0);previousLag=0;alignment=0.0
+        spatial.clear();quiet=false;previousStereo.fill(0);previousLag=0;alignment=0.0
         mixed.fill(0.0);diffL.fill(0);diffR.fill(0)
         spatialGain=1.0;attenuation=1.0;lag=0;degenerateFrames=0;health=StereoHealth();hasReport=false
     }
