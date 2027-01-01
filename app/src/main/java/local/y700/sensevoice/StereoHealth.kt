@@ -37,6 +37,19 @@ internal class StereoHealth {
         left+=vl;right+=vr;residualPeak=maxOf(residualPeak,residual)
         frames++
     }
+    private var assist=0
+    private var count=0
+    private var neg=0
+    private var pos=0
+    private var peak100=0
+    private var delta100=0
+    fun observeDelay(candidate:Int,peak:Double,delta:Double,used:Boolean){
+        count++
+        if(used)assist++
+        if(candidate<0)neg++ else if(candidate>0)pos++
+        peak100=maxOf(peak100,(peak*100).toInt())
+        delta100=maxOf(delta100,(delta*100).toInt())
+    }
     private var lagTotal=0
     fun finishFrame(aligned:Boolean,lag:Int=0,probe:Boolean=false):Boolean{
         if(aligned){shifted++;lagTotal+=lag}
@@ -50,7 +63,9 @@ internal class StereoHealth {
         }
         report="L10="+(10*sqrt(left/frames)).toInt()+" R10="+(10*sqrt(right/frames)).toInt()+
             " usable="+enough+" same="+same+" flat="+flat+" residual10="+(10*sqrt(residualPeak)).toInt()+
-            " contrast="+contrast+" aligned="+shifted+" lagSum="+lagTotal+" frames="+frames
+            " contrast="+contrast+" aligned="+shifted+" lagSum="+lagTotal+" frames="+frames+
+            (if(probe)" checked=$count assist=$assist neg=$neg pos=$pos peak100=$peak100 delta100=$delta100" else "")
+        count=0;assist=0;neg=0;pos=0;peak100=0;delta100=0
         lagTotal=0
         frames=0;enough=0;same=0;flat=0;shifted=0;left=0.0;right=0.0;residualPeak=0.0
         return true

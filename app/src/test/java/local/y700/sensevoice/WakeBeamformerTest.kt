@@ -131,4 +131,26 @@ class WakeBeamformerTest {
         s.add(80.0,80.0,8.0,false,true);s.finishFrame(true,-2)
         assertTrue(s.confirmed)
     }
+
+    @Test fun quietDelayedPairUsesCorrectSignAndRejectsInvalidLags(){
+        val random=java.util.Random(42)
+        for(d in listOf(-9,-7,-3,-1,0,1,4,7,9,100)){
+            val beam=WakeBeamformer()
+            val out=ShortArray(320)
+            repeat(12){ frame->
+                val a=IntArray(980){random.nextInt(49)-24}
+                val x=ShortArray(1920)
+                for(i in 0 until 960){
+                    x[2*i]=a[i+10].toShort()
+                    x[2*i+1]=(if(d==100)random.nextInt(49)-24 else a[i+10-d]+random.nextInt(5)-2).toShort()
+                }
+                beam.process(x,out,true)
+                if(d==0||kotlin.math.abs(d)>7||frame<2)assertFalse(beam.assisted)
+                else if(frame>=3){assertTrue(beam.assisted);assertEquals(d,beam.lag)}
+            }
+            beam.process(ShortArray(1920){20},out)
+            assertFalse(beam.assisted)
+            beam.close()
+        }
+    }
 }

@@ -36,6 +36,9 @@ internal class WakeBeamformer {
     private val previousStereo=ShortArray(MAX_LAG*2)
     private var previousLag=0
     private var alignment=0.0
+    private val speechDelay=SpeechDelay()
+    var assisted=false
+        private set
     private var spatialGain=1.0
     private var degenerateFrames=0
     var health=StereoHealth()
@@ -103,6 +106,16 @@ internal class WakeBeamformer {
                 }
             }
         }
+        assisted=false
+        if(!invalid && identical<CAPTURE_FRAMES && minOf(vl,vr)>=64.0){
+            val weight=speechDelay.estimate(input)
+            if(blend==0.0 && weight>0.0){
+                lag=speechDelay.accepted
+                blend=weight
+                assisted=true
+            }
+            if(probe)health.observeDelay(speechDelay.candidate,speechDelay.peak,speechDelay.improvement,assisted)
+        }else speechDelay.reset()
         // Positive lag means the right channel arrived later. Delay left.
         // Crossfade estimates over 5 ms and retain the last 7 stereo pairs.
         if(blend>0.0 || alignment>0.0){
@@ -155,6 +168,7 @@ internal class WakeBeamformer {
         return if(xx>1.0&&yy>1.0)(xy/sqrt(xx*yy)).coerceIn(-1.0,1.0) else 0.0
     }
     fun close(){
+        speechDelay.reset();assisted=false
         previousStereo.fill(0);previousLag=0;alignment=0.0
         mixed.fill(0.0);diffL.fill(0);diffR.fill(0)
         spatialGain=1.0;attenuation=1.0;lag=0;degenerateFrames=0;health=StereoHealth();hasReport=false
