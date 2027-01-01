@@ -37,7 +37,7 @@ internal object KoreanContextResolver {
         for(raw in parts){
             var n=NameMatcher.norm(raw)
             if(power.isNotEmpty()&&n.endsWith("도")&&n.dropLast(1) in rooms)n=n.dropLast(1)+"불"+power+"줘"
-            if((power.isNotEmpty()||parts.any{light.matches(NameMatcher.norm(it))})&&n.matches(Regex(".+(은|는)(켜|꺼)줘?")))n=n.replace(Regex("(은|는)(켜|꺼)"),"불$2")
+            if(!light.matches(n)&&(power.isNotEmpty()||parts.any{light.matches(NameMatcher.norm(it))})&&n.matches(Regex(".+(은|는)(켜|꺼)줘?")))n=n.replace(Regex("(은|는)(켜|꺼)"),"불$2")
             if(room.isNotEmpty()&&Regex("^(온도|난방|[0-9]{2}도)").containsMatchIn(n))n=room+n
             val m=light.matchEntire(n)
             if(m!=null){
