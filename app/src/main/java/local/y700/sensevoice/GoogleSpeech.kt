@@ -235,6 +235,7 @@ internal class GoogleSpeech(private val context:Context,private val window:Voice
                     val front=start?.front?:WakeFrontEnd(WakeFrontEndProfile.BEAMFORM)
                     try{
                             val level=start?.gain?:FarFieldGain()
+                            val enhancer=if(prefs(context).getBoolean(VoiceUpgrade.NOISE,true))VoiceEnhancer() else null
                             val manual=WakeTuning.gain(prefs(context).getInt(WakeTuning.GAIN,0))
                             val started=android.os.SystemClock.elapsedRealtime()
                             var lastVoice=0L
@@ -253,13 +254,15 @@ internal class GoogleSpeech(private val context:Context,private val window:Voice
                                 front.advance()
                                 check(!front.spatialDegraded)
                                 // Do not forward the ready chime to the recognizer.
+                                var commandFrame=front.output
                                 if(!s.live && (s.readyCue.get()||(start==null&&now-started<1200))){
                                     front.output.fill(0)
-                                }else if(level.apply(front.output,manual,front.speechProb,front.snrTenths)){
-                                    voiced++
-                                    lastVoice=now
+                                }else{
+                                    val speaking=level.apply(front.output,manual,front.speechProb,front.snrTenths)
+                                    if(speaking){voiced++;lastVoice=now}
+                                    commandFrame=enhancer?.apply(front.output,front.speechProb,speaking)?:front.output
                                 }
-                                pipe.write(front.output){alive()&&!s.finished.get()&&!s.ended.get()}
+                                pipe.write(commandFrame){alive()&&!s.finished.get()&&!s.ended.get()}
                                 if(!logged&&pipe.consumed>=6400){
                                     android.util.Log.i("Y700PCM","COMMAND_BEAM_16K consumed="+pipe.consumed)
                                     logged=true

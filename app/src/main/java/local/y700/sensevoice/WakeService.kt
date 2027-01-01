@@ -331,7 +331,11 @@ class WakeService:Service(){
                     val settings=prefs(this)
                     val wakeName=if(settings.getString(WakeTuning.MODE,WakeTuning.SHERPA)==WakeTuning.NABU)"오케이 나부"
                         else settings.getString(WakeTuning.PHRASE,WakeTuning.DEFAULT_PHRASE)?:WakeTuning.DEFAULT_PHRASE
-                    val lightText=HaIntent.lightCommand(recognized,wakeName)
+                    val useLights=feature(VoiceUpgrade.LIGHTS)&&follow==null&&!google.lastMusicOnly
+                    val regular=HaIntent.lightCommand(recognized,wakeName)
+                    val natural=if(useLights&&regular==null&&!google.lastRecovered)
+                        VoiceUpgrade.naturalLight(recognized,wakeName) else null
+                    val lightText=regular?:natural
                     val text=lightText?:recognized
                     Log.i("Y700HaRoute","final light="+(lightText!=null)+" alternatives="+google.lastAlternatives.size)
                     voiceWindow.recognized(text,SystemClock.elapsedRealtime()-t,test)
@@ -412,7 +416,11 @@ class WakeService:Service(){
                             throw RetryableVoice("HA 기기 목록을 확인하지 못했습니다.")
                         }
                         val threshold=prefs(this).getInt("name_similarity",80)
-                        val plan=HaIntent.group(text,targets)
+                        val decision=if(useLights) VoiceUpgrade.decide(text,google.lastAlternatives,wakeName,targets,natural!=null)
+                            else VoiceUpgrade.Decision()
+                        if(decision.conflict)throw RetryableVoice("조명 위치와 켜기 또는 끄기를 다시 말씀해 주세요.")
+                        if(decision.plan!=null)Log.i("Y700HaRoute","light resolution count="+decision.plan.ids.size)
+                        val plan=decision.plan?:HaIntent.group(text,targets)
                         if(plan!=null){
                             if(plan.ids.isEmpty())throw RetryableVoice("해당 구역에 제어할 기기가 없습니다.")
                             val reply=if(test) AssistOutcome(plan.label+" "+plan.ids.size+"개 · 시험 모드",true,false) else sendGroup(plan)
@@ -1282,6 +1290,7 @@ class WakeService:Service(){
                 val afe=WakeFrontEnd(WakeFrontEndProfile.BEAMFORM)
                 front=afe
                 val gain=FarFieldGain()
+                val echo=if(feature(VoiceUpgrade.ECHO)) VoiceEnhancer(pcm.data,pcm.rate,pcm.channels,pcm.bits,VoiceTtsOptions.pitch(this)) else null
                 val ambient=WakeAmbient()
                 synchronized(wake.detector){if(state.get()==0)wake.detector.reset()}
                 var warmup=4
@@ -1290,6 +1299,7 @@ class WakeService:Service(){
                     if(!alive.get()||state.get()!=0)break
                     afe.advance()
                     if(afe.spatialDegraded)break
+                    echo?.apply(afe.output,afe.speechProb,false)?.let{if(it!==afe.output)it.copyInto(afe.output)}
                     val rms=ambient.rms(afe.output)
                     val voice=gain.apply(afe.output,wake.manual,afe.speechProb,afe.snrTenths)
                     ambient.observe(rms,voice)

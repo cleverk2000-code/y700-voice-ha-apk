@@ -92,4 +92,38 @@ class HaSequentialTest{
         assertNull(HaIntent.lightCommand("주방 불 켜지 마","아리야"))
         assertNull(HaIntent.lightCommand("싱크대 불 켜고 주방 불은 끄지마","아리야"))
     }
+
+    @Test fun agreementMustPreserveScopeAndPower(){
+        val devices=listOf(area("k","주방"),light("a","BESTIN Lights 주방 싱크대","k"),
+            light("b","주방 식탁","k"),area("l","거실"),light("c","거실 전등","l"))
+        fun check(first:String,vararg others:String)=VoiceUpgrade.decide(first,others.toList(),"아리야",devices,false)
+        assertEquals(listOf("light.a","light.b"),check("주방 풀 켜줘","주방 불 켜줘","주방불 켜 줘").plan?.ids)
+        assertTrue(check("주방 풀 켜줘","주방 불 켜줘").conflict)
+        assertTrue(check("주방 불 켜줘","주방 불 꺼줘").conflict)
+        assertTrue(check("주방 불 켜줘","거실 불 켜줘").conflict)
+        assertTrue(check("싱크대 불 켜줘","주방 불 켜줘").conflict)
+        assertFalse(check("주방 불 켜줘","주방 조명 켜줘").conflict)
+        val semantic=requireNotNull(VoiceUpgrade.naturalLight("주방에서 설거지하는 쪽만 밝혀줘","아리야"))
+        assertEquals(listOf("light.a"),VoiceUpgrade.decide(semantic,emptyList(),"아리야",devices,true).plan?.ids)
+        assertTrue(VoiceUpgrade.decide(semantic,emptyList(),"아리야",devices.filterNot{it.id=="light.a"},true).conflict)
+        assertNull(VoiceUpgrade.naturalLight("인덕션 켜줘","아리야"))
+        assertNull(VoiceUpgrade.naturalLight("거실 불 켜지 마","아리야"))
+        assertNull(VoiceUpgrade.naturalLight("멜론에서 음악 틀어 줘","아리야"))
+    }
+    @Test fun dspProtectsSpeechAndDetectsDelayedPitchShift(){
+        val noise=VoiceEnhancer()
+        val v=ShortArray(320){(it*33).toShort()}
+        repeat(40){assertSame(v,noise.apply(v,90,true))}
+        val raw=java.nio.ByteBuffer.allocate(640*100).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        repeat(100){i->repeat(320){j->raw.putShort((4000*kotlin.math.sin((i%17+3)*.045*j)).toInt().toShort())}}
+        val echo=VoiceEnhancer(raw.array(),16000,1,16,110)
+        var changed=0
+        repeat(100){i->
+            val frame=ShortArray(320){j->if(i<12)0.toShort() else (1000*kotlin.math.sin(((i-12)%17+3)*.045*j*1.1)).toInt().toShort()}
+            val out=echo.apply(frame,80,true)
+            if(i<12)assertTrue(out.contentEquals(frame))
+            if(!out.contentEquals(frame))changed++
+        }
+        assertTrue(changed>40)
+    }
 }
