@@ -20,6 +20,9 @@ internal object FadeTiming {
         val distance=abs((if(opening)1f else 0f)-from.coerceIn(0f,1f))
         return ((base+if(opening)0 else 200)*distance).roundToLong()
     }
+    // Leave time for the last compositor frame and the system lock transaction.
+    fun beforeOff(timeout:Long,speed:Int)=
+        (timeout-duration(speed,false)-350L).coerceAtLeast(0L)
     fun curve(x:Float):Float=x*x*(3f-2f*x)
 }
 
@@ -80,11 +83,61 @@ internal object FrameFade {
         stopAnimation()
         main.removeCallbacks(expiry)
         shade?.let{runCatching{manager?.removeViewImmediate(it)}}
-        shade=null;manager=null;prepared=false;closing=false;night=false;level=1f
+        ordinary=false;shade=null;manager=null;prepared=false;closing=false;night=false;level=1f
     }
     private fun cancelTimer(){timer?.let{main.removeCallbacks(it)};timer=null}
-    fun clear(){cancelTimer();reset()}
-    fun stopMotion(){cancelTimer();if(!night)reset()}
+    // ACTION_SCREEN_OFF is too late to animate. Track the Fotoo session
+    // separately from camera renewals. Never change the system timeout.
+    private var idleTask:Runnable?=null
+    private var idleStart=0L
+    private var idleDeadline=0L
+    private var motionUntil=0L
+    private var ordinary=false
+    fun leaveFrame(){
+        idleTask?.let{main.removeCallbacks(it)}
+        idleTask=null;idleStart=0L;idleDeadline=0L
+        if(ordinary && closing)reset()
+    }
+    fun userActivity(){
+        idleStart=SystemClock.uptimeMillis()
+        if(closing&&!night)reset()
+        idleTask?.let{main.removeCallbacks(it)}
+        idleTask=null;idleDeadline=0L
+        cancelTimer()
+    }
+    fun observeFrame(c:Context){
+        if(!eligible(c)||FrameService.voiceActive()||NightScreenSchedule.quiet(c)){
+            leaveFrame();return
+        }
+        if(closing||night)return
+        val now=SystemClock.uptimeMillis()
+        if(idleStart==0L)idleStart=now
+        val timeout=Settings.System.getInt(c.contentResolver,Settings.System.SCREEN_OFF_TIMEOUT,-1)
+        if(timeout<5000||timeout==Int.MAX_VALUE){leaveFrame();return}
+        val due=idleStart+FadeTiming.beforeOff(timeout.toLong(),speed(c))
+        if(idleTask!=null && idleDeadline==due)return
+        idleTask?.let{main.removeCallbacks(it)}
+        idleDeadline=due
+        val job=object:Runnable{
+            override fun run(){
+                if(idleTask!==this)return
+                if(timer!=null||motionUntil>SystemClock.uptimeMillis()||closing||night){
+                    main.postDelayed(this,250);return
+                }
+                idleTask=null
+                idleStart=SystemClock.uptimeMillis()
+                if(!FrameService.voiceActive()&&!NightScreenSchedule.quiet(c)&&
+                    FrameOverlayHost.enabled(c)&&visible(c)){
+                    close(c,false,true)
+                }
+            }
+        }
+        idleTask=job
+        android.util.Log.i("Y700Frame","FADE_IDLE_ARM timeout="+timeout)
+        main.postAtTime(job,due)
+    }
+    fun clear(){leaveFrame();motionUntil=0;cancelTimer();reset()}
+    fun stopMotion(){motionUntil=0L;cancelTimer();if(!night&&!ordinary)reset()}
 
     private fun animate(c:Context,opening:Boolean,done:()->Unit){
         stopAnimation()
@@ -119,6 +172,7 @@ internal object FrameFade {
         prepared=attach(c,0f)
     }
     fun screenOn(c:Context){
+        if(idleStart==0L)idleStart=SystemClock.uptimeMillis()
         if(!prepared)return
         prepared=false
         val ticket=serial
@@ -137,6 +191,7 @@ internal object FrameFade {
     fun renew(c:Context,holdMs:Long){
         cancelTimer()
         if(night)return
+        motionUntil=SystemClock.uptimeMillis()+holdMs
         if(closing)animate(c,true){reset()}
         val task=object:Runnable{
             private var retries=0
@@ -145,7 +200,7 @@ internal object FrameFade {
                 timer=null
                 if(FrameService.voiceActive()||!MotionService.running||!prefs(c).getBoolean(MotionLogic.ENABLED,false)||
                     NightScreenSchedule.quiet(c))return
-                if(visible(c)){close(c,false);return}
+                if(visible(c)&&close(c,false))return
                 if(retries++<6&&eligible(c)&&c.getSystemService(PowerManager::class.java).isInteractive){
                     timer=this
                     main.postDelayed(this,200L)
@@ -154,7 +209,7 @@ internal object FrameFade {
         }
         android.util.Log.d("Y700Frame","FADE_ARM holdMs="+holdMs)
         timer=task
-        main.postDelayed(task,(holdMs-FadeTiming.duration(speed(c),false)).coerceAtLeast(0))
+        main.postDelayed(task,FadeTiming.beforeOff(holdMs,speed(c)))
     }
 
     // A pending night fade reports completion only after the lock actually succeeds.
@@ -164,14 +219,22 @@ internal object FrameFade {
         cancelTimer()
         return close(c,true)
     }
-    private fun close(c:Context,scheduled:Boolean):Boolean {
+    private fun close(c:Context,scheduled:Boolean,idle:Boolean=false):Boolean {
         if(Build.VERSION.SDK_INT<28||!attach(c,1f))return false
-        android.util.Log.i("Y700Frame","FADE_CLOSE scheduled="+scheduled)
+        ordinary=idle
+        // Bridge the final animation frames only. reset() always removes this window.
+        shade?.let{v->val p=v.layoutParams as WindowManager.LayoutParams
+            p.flags=p.flags or WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
+        }
+        android.util.Log.i("Y700Frame","FADE_CLOSE scheduled="+scheduled+" idle="+idle)
         night=scheduled
         animate(c,false){
             val valid=visible(c)&&if(scheduled)NightScreenSchedule.quiet(c)
-                else !FrameService.voiceActive()&&MotionService.running&&prefs(c).getBoolean(MotionLogic.ENABLED,false)&&!NightScreenSchedule.quiet(c)
-            if(!valid||!FotooDateService.requestNightScreenOff()) {
+                else !FrameService.voiceActive()&&!NightScreenSchedule.quiet(c)&&
+                    (if(idle)FrameOverlayHost.enabled(c) else MotionService.running&&prefs(c).getBoolean(MotionLogic.ENABLED,false))
+            val locked=valid&&FotooDateService.requestNightScreenOff()
+            android.util.Log.i("Y700Frame","FADE_END idle="+idle+" valid="+valid+" locked="+locked)
+            if(!locked) {
                 animate(c,true){reset()}
             }else{
                 closing=false

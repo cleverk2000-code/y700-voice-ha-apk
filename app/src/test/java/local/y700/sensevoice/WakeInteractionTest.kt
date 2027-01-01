@@ -4,6 +4,12 @@ import org.junit.Test
 import org.junit.Assert.*
 
 class WakeInteractionTest {
+    @Test fun fadeFinishesBeforeDisplayDeadline(){
+        for(ms in listOf(15000L,30000L,60000L))for(speed in listOf(300,500,700)){
+            assertEquals(ms-350L,FadeTiming.beforeOff(ms,speed)+FadeTiming.duration(speed,false))
+        }
+        assertEquals(0L,FadeTiming.beforeOff(100L,500))
+    }
     @Test fun longVowelsStayOutOfCommands(){
         for(w in listOf("아리야","아리야아","아리야 아","아리야아아","아리야아아아")){
             assertNull(WakeTranscript.command(w,"아리야"))

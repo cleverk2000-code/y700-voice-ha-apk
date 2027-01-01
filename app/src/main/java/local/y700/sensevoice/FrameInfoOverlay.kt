@@ -108,6 +108,7 @@ internal class FrameInfoOverlay(private val context:Context,private val automati
     private var foreground:String?=null
     private var foregroundActivity:String?=null
     private var scanAt=0L
+    private var inputAt=System.currentTimeMillis()
     private var eventAt=0L
     private var foregroundSince=0L
     private var observedForeground:String?=null
@@ -138,6 +139,7 @@ internal class FrameInfoOverlay(private val context:Context,private val automati
         if(power.isInteractive)main.post(poll)
     }
     fun screenOff(){
+        FrameFade.leaveFrame()
         main.removeCallbacks(poll)
         followTransitionUntil=0L
         unknownSince=null
@@ -157,6 +159,11 @@ internal class FrameInfoOverlay(private val context:Context,private val automati
             val e=UsageEvents.Event()
             while(events.hasNextEvent()){
                 events.getNextEvent(e)
+                if(e.eventType==UsageEvents.Event.USER_INTERACTION &&
+                    e.packageName==PhotoFrameController.DEFAULT_FRAME && e.timeStamp>inputAt){
+                    inputAt=e.timeStamp
+                    if(now-inputAt in 0L..2000L)FrameFade.userActivity()
+                }
                 if(e.timeStamp<eventAt)continue
                 when(e.eventType){
                     UsageEvents.Event.ACTIVITY_RESUMED->{foreground=e.packageName;foregroundActivity=e.className;eventAt=e.timeStamp}
@@ -203,6 +210,7 @@ internal class FrameInfoOverlay(private val context:Context,private val automati
         }
         val frameEnabled=FrameOverlayHost.enabled(context)
         if(!shouldShow(frameEnabled,interactive,locked,allowed,pkg)){
+            FrameFade.leaveFrame()
             gate(when {
                 !frameEnabled->"frame disabled"
                 !interactive||locked->"screen inactive"
@@ -212,6 +220,7 @@ internal class FrameInfoOverlay(private val context:Context,private val automati
             })
             foregroundSince=0L;hide();return
         }
+        FrameFade.observeFrame(context)
         // Let the playback activity finish its own immersive transition before attaching.
         if(foregroundSince==0L)foregroundSince=SystemClock.elapsedRealtime()
         if(!readyToAttach(SystemClock.elapsedRealtime()-foregroundSince)){gate("Fotoo settling");return}
@@ -321,7 +330,7 @@ internal class FrameInfoOverlay(private val context:Context,private val automati
     private fun hideGear(){val g=gear;gear=null;if(g!=null)try{wm.removeViewImmediate(g)}catch(_:Exception){}}
     private fun hideBottom(){val v=view;view=null;if(v!=null)try{wm.removeViewImmediate(v);android.util.Log.i("Y700Frame","CARDS_REMOVED")}catch(_:Exception){}}
     private fun hide(){hideGear();hideBottom();music.hide();lyrics.hide();location.hide()}
-    fun close(){closed=true;main.removeCallbacksAndMessages(null);hide();lyrics.close();source.close();worker.shutdownNow()}
+    fun close(){FrameFade.leaveFrame();closed=true;main.removeCallbacksAndMessages(null);hide();lyrics.close();source.close();worker.shutdownNow()}
 }
 
 private class FrameInfoView(context:Context):View(context){

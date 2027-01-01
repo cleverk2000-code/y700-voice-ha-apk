@@ -132,6 +132,8 @@ class FotooDateService : AccessibilityService() {
     }
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event?.packageName?.toString() != PACKAGE) return
+        if(event.eventType==AccessibilityEvent.TYPE_VIEW_CLICKED ||
+            event.eventType==AccessibilityEvent.TYPE_VIEW_LONG_CLICKED)FrameFade.userActivity()
         if(event.eventType==AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED)FrameOverlayHost.refresh()
         // Coalesce simultaneous slideshow transitions; the regular overlay tick is also a fallback.
         main.removeCallbacks(scheduledRead)
