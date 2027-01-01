@@ -25,9 +25,6 @@ internal class PhotoLocationOverlay(private val context: Context) {
         val leftPx = caption.anchor.left.coerceAtLeast(0)
         val available = (FotooLayout.CALENDAR_LEFT * scale).roundToInt() - leftPx - (18f * scale).roundToInt()
         if (available <= 0 || caption.anchor.top <= 0) { hide(); return }
-        val sizePx = FotooLayout.placeSizePx(caption.dateSizePx)
-        if (sizePx <= 2f) { hide(); return }
-        val gap = (sizePx / 7f).roundToInt().coerceAtLeast(1)
         val text = view ?: TextView(context).apply {
             setTextColor(Color.WHITE)
             setShadowLayer(3f, 0f, 2f, Color.BLACK)
@@ -41,11 +38,16 @@ internal class PhotoLocationOverlay(private val context: Context) {
         val current = view?.layoutParams as? WindowManager.LayoutParams
         if (shown == caption && current != null && current.x == leftPx && current.width == available) return
         text.text = caption.label
-        text.setTextSize(TypedValue.COMPLEX_UNIT_PX, sizePx)
-        text.measure(View.MeasureSpec.makeMeasureSpec(available, View.MeasureSpec.EXACTLY),
-            View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED))
-        val height = text.measuredHeight.coerceAtLeast(1)
-        val topPx = FotooLayout.placeTopPx(caption.anchor.top, height, gap) ?: run { hide(); return }
+        val widthSpec = View.MeasureSpec.makeMeasureSpec(available, View.MeasureSpec.EXACTLY)
+        val heightSpec = View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
+        val placement = FotooLayout.fitAboveDate(caption.anchor.top, caption.dateSizePx) { candidateSize ->
+            text.setTextSize(TypedValue.COMPLEX_UNIT_PX, candidateSize)
+            text.measure(widthSpec, heightSpec)
+            text.measuredHeight.coerceAtLeast(1)
+        } ?: run { hide(); return }
+        text.setTextSize(TypedValue.COMPLEX_UNIT_PX, placement.sizePx)
+        val height = placement.heightPx
+        val topPx = placement.topPx
         try {
             if (current == null) {
                 val lp = FrameInfoOverlay.overlayParams(available, height).apply {

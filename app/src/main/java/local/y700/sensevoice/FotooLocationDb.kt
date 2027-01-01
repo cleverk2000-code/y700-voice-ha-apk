@@ -46,6 +46,8 @@ object FotooLocationDb {
     val MATCH_MINUTES = listOf(0,5,10,15,30)
     fun matchMinutes(c:Context):Int =
         prefs(c).getInt(MATCH_MINUTES_KEY,DEFAULT_MATCH_MINUTES).takeIf { it in MATCH_MINUTES } ?: DEFAULT_MATCH_MINUTES
+    const val MAX_RADIUS_M = 1000
+    internal const val LAT_WINDOW_E6 = 10_000L
     const val SEED_FILE = "fotoo-location-seed.sqlite"
     const val KEY_FILE = "fotoo-y700-key"
     private const val JOB_DAILY = 2026121301
@@ -56,6 +58,12 @@ object FotooLocationDb {
     private const val MAX_PAGES = 12
     private const val DAY_MS = 24L * 60 * 60 * 1000
     private const val MAX_TIME = 4102444800L
+    private const val KST_OFFSET_MIN = 540
+    private val OVERSEAS_OFFSETS_MIN = intArrayOf(
+        -720, -660, -600, -570, -540, -480, -420, -360, -300, -240, -210, -180, -120, -60,
+        0, 60, 120, 180, 210, 240, 270, 300, 330, 345, 360, 390, 420, 480, 525, 570, 600,
+        630, 660, 720, 765, 780, 840
+    )
     private val tz = ZoneId.of("Asia/Seoul")
     private val keyPattern = Regex("[a-f0-9]{64}")
     private val datePattern = Regex(
@@ -69,7 +77,7 @@ object FotooLocationDb {
         .readTimeout(8, TimeUnit.SECONDS).writeTimeout(8, TimeUnit.SECONDS).build()
     private val schema = linkedMapOf(
         "points" to "taken_utc INTEGER NOT NULL,lat_e6 INTEGER NOT NULL,lon_e6 INTEGER NOT NULL,PRIMARY KEY(taken_utc,lat_e6,lon_e6)",
-        "labels" to "lat_e6 INTEGER NOT NULL,lon_e6 INTEGER NOT NULL,name TEXT NOT NULL,radius_m INTEGER NOT NULL CHECK(radius_m BETWEEN 1 AND 300),PRIMARY KEY(lat_e6,lon_e6,name)",
+        "labels" to "lat_e6 INTEGER NOT NULL,lon_e6 INTEGER NOT NULL,name TEXT NOT NULL,radius_m INTEGER NOT NULL CHECK(radius_m BETWEEN 1 AND $MAX_RADIUS_M),PRIMARY KEY(lat_e6,lon_e6,name)",
         "photo_labels" to "taken_utc INTEGER NOT NULL,lat_e6 INTEGER NOT NULL,lon_e6 INTEGER NOT NULL,name TEXT NOT NULL,PRIMARY KEY(taken_utc,lat_e6,lon_e6,name)",
         "named_times" to "taken_utc INTEGER NOT NULL,name TEXT NOT NULL,PRIMARY KEY(taken_utc,name)",
         "minute_labels" to "minute_utc INTEGER PRIMARY KEY,name TEXT,distinct_names INTEGER NOT NULL"
@@ -119,6 +127,19 @@ object FotooLocationDb {
         return nearest.mapNotNull{cleanName(it.name)}.distinct().singleOrNull()
     }
 
+    internal fun longitudeMatchesOffset(lon:Double, offsetMinutes:Int):Boolean {
+        if(!lon.isFinite() || lon !in -180.0..180.0) return false
+        var expected = offsetMinutes / 4.0
+        while(expected > 180.0) expected -= 360.0
+        while(expected < -180.0) expected += 360.0
+        var diff = abs(lon - expected) % 360.0
+        if(diff > 180.0) diff = 360.0 - diff
+        return diff <= 45.0
+    }
+
+    internal fun shiftedMinuteForOffset(kstMinute:Long, offsetMinutes:Int):Long =
+        kstMinute + (KST_OFFSET_MIN - offsetMinutes) * 60L
+
     @JvmStatic fun lookup(c: Context, text: CharSequence, callback: Consumer<String?>) {
         val minute=minuteOf(text)
         val app=c.applicationContext
@@ -128,40 +149,139 @@ object FotooLocationDb {
             val label=if(minute==null) null else runCatching {
                 val db=file(app)
                 if(!db.isFile) null else SQLiteDatabase.openDatabase(db.path,null,SQLiteDatabase.OPEN_READONLY).use { conn ->
-                    val seconds=radius*60L
-                    val matches=ArrayList<MinutePlace>(2)
-                    conn.rawQuery("SELECT minute_utc,name,distinct_names FROM minute_labels WHERE minute_utc BETWEEN ? AND ? ORDER BY abs(minute_utc-?) LIMIT 2",
-                        arrayOf((minute-seconds).toString(),(minute+seconds).toString(),minute.toString())).use { row ->
-                        while(row.moveToNext())matches.add(MinutePlace(row.getLong(0),row.getString(1),row.getInt(2)))
-                    }
-                    val label=choosePlace(minute,radius,matches)
-                    if(label==null && matches.isNotEmpty()) null // Preserve ambiguity suppression.
-                    else {
-                        val matchedMinute=if(label==null) minute else matches.minBy { abs(it.minute-minute) }.minute
-                        val tied=matches.size>1 && abs(matches[0].minute-minute)==abs(matches[1].minute-minute)
-                        FotooCountry.display(label,if(tied) null else countryAt(app,conn,matchedMinute))
-                    }
+                    lookupInDb(app,conn,minute,radius)
                 }
             }.getOrNull()
             main.post { callback.accept(label) }
         }
     }
 
-    private fun countryAt(c:Context, db:SQLiteDatabase, minute:Long):String? {
-        val bounds=arrayOf(minute.toString(),(minute+59).toString(),minute.toString(),(minute+59).toString())
-        val coordinates=db.rawQuery(
-            "SELECT lat_e6,lon_e6 FROM points WHERE taken_utc BETWEEN ? AND ? UNION "+
-                "SELECT lat_e6,lon_e6 FROM photo_labels WHERE taken_utc BETWEEN ? AND ? LIMIT 65",bounds).use { cur ->
-            buildList { while(cur.moveToNext())add(cur.getLong(0) to cur.getLong(1)) }
-        }
-        if(coordinates.isEmpty() || coordinates.size>64)return null
+    private fun countryResolver(c:Context?, override:FotooCountry?):FotooCountry? {
+        if(override!=null) return override
+        if(c==null) return null
         if(!countryIndexAttempted){
             countryIndexAttempted=true
             countryIndex=runCatching { c.assets.open(FotooCountry.ASSET).use { FotooCountry.read(it) } }.getOrNull()
         }
-        val index=countryIndex ?: return null
-        val codes=coordinates.map { (lat,lon)->index.codeAt(lat/1e6,lon/1e6) }.distinct()
+        return countryIndex
+    }
+
+    private fun coordsAtMinute(db:SQLiteDatabase, minute:Long):List<Pair<Long,Long>> {
+        val bounds=arrayOf(minute.toString(),(minute+59).toString(),minute.toString(),(minute+59).toString())
+        return db.rawQuery(
+            "SELECT lat_e6,lon_e6 FROM points WHERE taken_utc BETWEEN ? AND ? UNION "+
+                "SELECT lat_e6,lon_e6 FROM photo_labels WHERE taken_utc BETWEEN ? AND ? LIMIT 65",bounds).use { cur ->
+            buildList { while(cur.moveToNext())add(cur.getLong(0) to cur.getLong(1)) }
+        }
+    }
+
+    private fun nearestPointMinute(db:SQLiteDatabase, minute:Long, radiusMinutes:Int):Pair<Long,Boolean>? {
+        val seconds=radiusMinutes.coerceIn(0,30)*60L
+        val low=minute-seconds
+        val high=minute+seconds+59L
+        val minutes=ArrayList<Long>(2)
+        db.rawQuery(
+            "SELECT DISTINCT (taken_utc - (taken_utc % 60 + 60) % 60) AS m FROM points "+
+                "WHERE taken_utc BETWEEN ? AND ? ORDER BY abs((taken_utc - (taken_utc % 60 + 60) % 60) - ?) LIMIT 2",
+            arrayOf(low.toString(),high.toString(),minute.toString())).use { cur ->
+            while(cur.moveToNext()) minutes.add(cur.getLong(0))
+        }
+        if(minutes.isEmpty()) return null
+        val tied=minutes.size>1 && abs(minutes[0]-minute)==abs(minutes[1]-minute)
+        return minutes[0] to tied
+    }
+
+    private fun countryOfCoords(c:Context?, coords:List<Pair<Long,Long>>, override:FotooCountry?):String? {
+        if(coords.isEmpty() || coords.size>64)return null
+        val index=countryResolver(c,override) ?: return null
+        val codes=coords.map { (lat,lon)->index.codeAt(lat/1e6,lon/1e6) }.distinct()
         return codes.singleOrNull()
+    }
+
+    private fun resolveCoordsDirect(c:Context?, db:SQLiteDatabase, coords:List<Pair<Long,Long>>, override:FotooCountry?):String? {
+        if(coords.isEmpty() || coords.size>64) return null
+        val country=countryOfCoords(c,coords,override)
+        // 1. Live match against explicit user geofences (up to 1km) even if not yet materialized.
+        val labelMatches=coords.map { (lat,lon) -> matchingLabelNames(db,lat,lon) }
+        if(labelMatches.all { it.size==1 }) {
+            val single=labelMatches.map { it.single() }.distinct().singleOrNull()
+            if(single!=null) return FotooCountry.display(single,country)
+        } else if(labelMatches.any { it.isNotEmpty() }) {
+            return null // Ambiguous overlapping user geofences.
+        }
+        // 2. Match nearby already-named DB coordinates within 1km.
+        val nearby=coords.map { (lat,lon) -> nearbyNamedPlace(db,lat,lon) }
+        if(nearby.all { it!=null }) {
+            val single=nearby.filterNotNull().distinct().singleOrNull()
+            if(single!=null) return FotooCountry.display(single,country)
+        }
+        // 3. Offline regional/country fallback so unlabeled coordinates immediately get a place name.
+        if(country=="KR") return FotooKoreaPlace.resolve(coords, assumeKorea=true)
+        if(country!=null) return FotooCountry.display(null,country)
+        if(countryResolver(c,override)==null) return FotooKoreaPlace.resolve(coords, assumeKorea=false)
+        return null
+    }
+
+    internal fun lookupInDb(c:Context?, conn:SQLiteDatabase, kstMinute:Long, radiusMinutes:Int, countryOverride:FotooCountry?=null):String? {
+        val seconds=radiusMinutes.coerceIn(0,30)*60L
+        val matches=queryMinuteLabels(conn,kstMinute,seconds)
+        if(matches.isNotEmpty()) {
+            val label=choosePlace(kstMinute,radiusMinutes,matches) ?: return null
+            val matchedMinute=matches.minBy { abs(it.minute-kstMinute) }.minute
+            val tied=matches.size>1 && abs(matches[0].minute-kstMinute)==abs(matches[1].minute-kstMinute)
+            val country=if(tied) null else countryOfCoords(c,coordsAtMinute(conn,matchedMinute),countryOverride)
+            return FotooCountry.display(label,country)
+        }
+        val kstPoint=nearestPointMinute(conn,kstMinute,radiusMinutes)
+        if(kstPoint!=null) {
+            val (ptMinute, tied)=kstPoint
+            if(tied) return null
+            return resolveCoordsDirect(c,conn,coordsAtMinute(conn,ptMinute),countryOverride)
+        }
+        // Overseas local-time fallback: only when KST had neither minute_labels nor points,
+        // and only when coordinates prove a non-KR country consistent with the candidate UTC offset.
+        return lookupOverseasOffset(c,conn,kstMinute,radiusMinutes,countryOverride)
+    }
+
+    private fun queryMinuteLabels(conn:SQLiteDatabase, minute:Long, seconds:Long):List<MinutePlace> {
+        val matches=ArrayList<MinutePlace>(4)
+        conn.rawQuery(
+            "SELECT minute_utc,name,distinct_names FROM minute_labels WHERE minute_utc BETWEEN ? AND ? ORDER BY abs(minute_utc-?) LIMIT 4",
+            arrayOf((minute-seconds).toString(),(minute+seconds).toString(),minute.toString())).use { row ->
+            while(row.moveToNext()) matches.add(MinutePlace(row.getLong(0),row.getString(1),row.getInt(2)))
+        }
+        return matches
+    }
+
+    private fun lookupOverseasOffset(c:Context?, conn:SQLiteDatabase, kstMinute:Long, radiusMinutes:Int, countryOverride:FotooCountry?):String? {
+        val index=countryResolver(c,countryOverride) ?: return null
+        val seconds=radiusMinutes.coerceIn(0,30)*60L
+        val found=linkedSetOf<String>()
+        for(offsetMin in OVERSEAS_OFFSETS_MIN) {
+            val candidateMinute=shiftedMinuteForOffset(kstMinute,offsetMin)
+            val matches=queryMinuteLabels(conn,candidateMinute,seconds)
+            val (matchedMinute, explicitLabel)=if(matches.isNotEmpty()) {
+                val label=choosePlace(candidateMinute,radiusMinutes,matches) ?: continue
+                val tied=matches.size>1 && abs(matches[0].minute-candidateMinute)==abs(matches[1].minute-candidateMinute)
+                if(tied) continue
+                matches.minBy { abs(it.minute-candidateMinute) }.minute to label
+            } else {
+                val pt=nearestPointMinute(conn,candidateMinute,radiusMinutes) ?: continue
+                if(pt.second) continue
+                pt.first to null
+            }
+            val coords=coordsAtMinute(conn,matchedMinute)
+            if(coords.isEmpty() || coords.size>64) continue
+            val codes=coords.map { (lat,lon) -> index.codeAt(lat/1e6,lon/1e6) }.distinct()
+            val country=codes.singleOrNull()
+            if(country==null || country=="KR") continue
+            if(!coords.all { (_,lon) -> longitudeMatchesOffset(lon/1e6,offsetMin) }) continue
+            val display=if(explicitLabel!=null) FotooCountry.display(explicitLabel,country)
+                else resolveCoordsDirect(c,conn,coords,index)
+            if(display!=null) found.add(display)
+            if(found.size>1) return null
+        }
+        return found.singleOrNull()
     }
 
     /** Called from app startup. Initial pass is network-constrained; Android keeps daily job through reboot. */
@@ -338,7 +458,7 @@ object FotooLocationDb {
         }
     }
 
-    private fun openMutable(f:File):SQLiteDatabase {
+    internal fun openMutable(f:File):SQLiteDatabase {
         f.parentFile?.mkdirs()
         val conn=SQLiteDatabase.openDatabase(f.path,null,SQLiteDatabase.OPEN_READWRITE or SQLiteDatabase.CREATE_IF_NECESSARY or SQLiteDatabase.NO_LOCALIZED_COLLATORS)
         try{
@@ -353,8 +473,26 @@ object FotooLocationDb {
                 }finally{conn.endTransaction()}
             }
             check(conn.version==3)
+            migrateLabelsRadiusIfNeeded(conn)
             return conn
         }catch(e:Exception){conn.close();throw e}
+    }
+
+    /** Upgrade legacy CHECK(radius_m BETWEEN 1 AND 300) in place while keeping v3 HA vault schema. */
+    internal fun migrateLabelsRadiusIfNeeded(conn:SQLiteDatabase) {
+        val ddl=conn.rawQuery("SELECT sql FROM sqlite_master WHERE type='table' AND name='labels'",null).use { cur ->
+            if(cur.moveToFirst()) cur.getString(0) else null
+        } ?: return
+        if("BETWEEN 1 AND $MAX_RADIUS_M" in ddl) return
+        conn.beginTransaction()
+        try{
+            conn.execSQL("CREATE TABLE labels_v3_migrated (${schema.getValue("labels")}) WITHOUT ROWID")
+            conn.execSQL("INSERT INTO labels_v3_migrated (lat_e6,lon_e6,name,radius_m) SELECT lat_e6,lon_e6,name,radius_m FROM labels WHERE radius_m BETWEEN 1 AND $MAX_RADIUS_M")
+            conn.execSQL("DROP TABLE labels")
+            conn.execSQL("ALTER TABLE labels_v3_migrated RENAME TO labels")
+            conn.version=3
+            conn.setTransactionSuccessful()
+        }finally{conn.endTransaction()}
     }
     private fun validateSeed(f: File) {
         require(isStandalone(f, allowClosedWal=true))
@@ -434,6 +572,7 @@ object FotooLocationDb {
                             val cols=columns.getValue(t).joinToString(",")
                             conn.execSQL("INSERT OR IGNORE INTO main.$t ($cols) SELECT $cols FROM seed.$t")
                         }
+                        reconcileLabels(conn)
                         conn.execSQL("DELETE FROM minute_labels")
                         conn.execSQL("""
                             INSERT INTO minute_labels
@@ -450,11 +589,36 @@ object FotooLocationDb {
         Log.i("FotooLocationDb","Local v3 snapshot imported")
     }
 
+    private fun reconcileLabels(db:SQLiteDatabase) {
+        val labels=ArrayList<Triple<Pair<Long,Long>,String,Int>>()
+        db.rawQuery("SELECT lat_e6,lon_e6,name,radius_m FROM labels LIMIT 5000",null).use { cur ->
+            while(cur.moveToNext()) {
+                val name=cleanName(cur.getString(2)) ?: continue
+                val radius=cur.getInt(3)
+                val lat=cur.getLong(0); val lon=cur.getLong(1)
+                if(radius in 1..MAX_RADIUS_M && lat in -90000000L..90000000L && lon in -180000000L..180000000L)
+                    labels.add(Triple(lat to lon, name, radius))
+            }
+        }
+        for((coord, name, radius) in labels) {
+            val (lat, lon)=coord
+            db.rawQuery("SELECT taken_utc,lat_e6,lon_e6 FROM points WHERE lat_e6 BETWEEN ? AND ?",
+                arrayOf((lat-LAT_WINDOW_E6).toString(),(lat+LAT_WINDOW_E6).toString())).use { points ->
+                while(points.moveToNext()) {
+                    val at=points.getLong(0); val pLat=points.getLong(1); val pLon=points.getLong(2)
+                    if(distance(lat,lon,pLat,pLon)<=radius) {
+                        db.execSQL("INSERT OR IGNORE INTO photo_labels VALUES(?,?,?,?)",arrayOf<Any>(at,pLat,pLon,name))
+                    }
+                }
+            }
+        }
+    }
+
     /** Save an explicit user label locally; update eligible coordinates without sending them out. */
     fun addGeofence(c:Context,value:String,latitude:Double,longitude:Double,radius:Int,done:(Boolean)->Unit):Boolean{
         val label=cleanName(value) ?: return false
         if(!latitude.isFinite()||!longitude.isFinite()||latitude !in -90.0..90.0||longitude !in -180.0..180.0||
-            (latitude==0.0&&longitude==0.0)||radius !in 1..300)return false
+            (latitude==0.0&&longitude==0.0)||radius !in 1..MAX_RADIUS_M)return false
         val lat=(latitude*1e6).roundToLong();val lon=(longitude*1e6).roundToLong()
         val ctx=c.applicationContext
         writeWorker.execute {
@@ -468,7 +632,7 @@ object FotooLocationDb {
                         val effective=db.rawQuery("SELECT radius_m FROM labels WHERE lat_e6=? AND lon_e6=? AND name=?",arrayOf(lat.toString(),lon.toString(),label)).use{check(it.moveToFirst());it.getInt(0)}
                         val minutes=linkedSetOf<Long>()
                         db.rawQuery("SELECT taken_utc,lat_e6,lon_e6 FROM points WHERE lat_e6 BETWEEN ? AND ?",
-                            arrayOf((lat-3000).toString(),(lat+3000).toString())).use { points ->
+                            arrayOf((lat-LAT_WINDOW_E6).toString(),(lat+LAT_WINDOW_E6).toString())).use { points ->
                             while(points.moveToNext()){
                                 val at=points.getLong(0);val pLat=points.getLong(1);val pLon=points.getLong(2)
                                 if(distance(lat,lon,pLat,pLon)<=effective){
@@ -482,6 +646,9 @@ object FotooLocationDb {
                         db.setTransactionSuccessful()
                     }finally{db.endTransaction()}
                 }
+                // Allow same-day HA snapshot upload after adding a local geofence.
+                syncState(ctx).edit().remove("last_success").apply()
+                scheduleFirst(ctx)
                 true
             }.getOrDefault(false)
             Handler(Looper.getMainLooper()).post{ done(stored) }
@@ -489,24 +656,55 @@ object FotooLocationDb {
         return true
     }
 
-    private fun mergePoint(db:SQLiteDatabase,taken:Long,lat:Long,lon:Long){
-        db.execSQL("INSERT OR IGNORE INTO points VALUES(?,?,?)",arrayOf<Any>(taken,lat,lon))
-        // Query local labels only; ambiguous, out-of-radius, and corrupt labels never choose a place.
+    private fun matchingLabelNames(db:SQLiteDatabase, lat:Long, lon:Long):Set<String> {
         val names=linkedSetOf<String>()
-        db.rawQuery("SELECT lat_e6,lon_e6,name,radius_m FROM labels WHERE lat_e6 BETWEEN ? AND ? LIMIT 1001",arrayOf((lat-3000).toString(),(lat+3000).toString())).use{
-            if(it.count>1000)return@use
-            while(it.moveToNext()){
-                val name=cleanName(it.getString(2))?:continue
+        db.rawQuery("SELECT lat_e6,lon_e6,name,radius_m FROM labels WHERE lat_e6 BETWEEN ? AND ? LIMIT 1001",
+            arrayOf((lat-LAT_WINDOW_E6).toString(),(lat+LAT_WINDOW_E6).toString())).use {
+            if(it.count>1000) return emptySet()
+            while(it.moveToNext()) {
+                val name=cleanName(it.getString(2)) ?: continue
                 val radius=it.getInt(3)
-                val a=it.getLong(0);val b=it.getLong(1)
-                if(radius in 1..300&&a in -90000000L..90000000L&&b in -180000000L..180000000L&&distance(lat,lon,a,b)<=radius)
+                val a=it.getLong(0); val b=it.getLong(1)
+                if(radius in 1..MAX_RADIUS_M && a in -90000000L..90000000L && b in -180000000L..180000000L && distance(lat,lon,a,b)<=radius)
                     names.add(name)
             }
         }
+        return names
+    }
+
+    private fun nearbyNamedPlace(db:SQLiteDatabase, lat:Long, lon:Long):String? {
+        var bestDist=Double.MAX_VALUE
+        val candidates=ArrayList<Pair<Double,String>>()
+        val args=arrayOf((lat-LAT_WINDOW_E6).toString(),(lat+LAT_WINDOW_E6).toString())
+        fun collect(query:String) {
+            db.rawQuery(query,args).use { cur ->
+                while(cur.moveToNext()) {
+                    val a=cur.getLong(0); val b=cur.getLong(1)
+                    val name=cleanName(cur.getString(2)) ?: continue
+                    val d=distance(lat,lon,a,b)
+                    if(d<=MAX_RADIUS_M) {
+                        if(d<bestDist) bestDist=d
+                        candidates.add(d to name)
+                    }
+                }
+            }
+        }
+        collect("SELECT lat_e6,lon_e6,name FROM photo_labels WHERE lat_e6 BETWEEN ? AND ? LIMIT 1000")
+        collect("SELECT p.lat_e6,p.lon_e6,n.name FROM points p INNER JOIN named_times n ON p.taken_utc=n.taken_utc WHERE p.lat_e6 BETWEEN ? AND ? LIMIT 1000")
+        if(candidates.isEmpty()) return null
+        val margin=50.0
+        val nearest=candidates.filter { it.first <= bestDist + margin }.map { it.second }.distinct()
+        return nearest.singleOrNull()
+    }
+
+    internal fun mergePoint(db:SQLiteDatabase,taken:Long,lat:Long,lon:Long){
+        db.execSQL("INSERT OR IGNORE INTO points VALUES(?,?,?)",arrayOf<Any>(taken,lat,lon))
+        // Query local labels only; ambiguous, out-of-radius, and corrupt labels never choose a place.
+        val names=matchingLabelNames(db,lat,lon)
         // Retain all local candidates in schema v3. RebuildMinute then suppresses conflicts.
         for(name in names)db.execSQL("INSERT OR IGNORE INTO photo_labels VALUES(?,?,?,?)",arrayOf<Any>(taken,lat,lon,name))
     }
-    private fun rebuildMinute(db:SQLiteDatabase,m:Long){
+    internal fun rebuildMinute(db:SQLiteDatabase,m:Long){
         val names=linkedSetOf<String>()
         val a=arrayOf(m.toString(),(m+59).toString(),m.toString(),(m+59).toString())
         db.rawQuery("SELECT name FROM named_times WHERE taken_utc BETWEEN ? AND ? UNION SELECT name FROM photo_labels WHERE taken_utc BETWEEN ? AND ?",a).use{

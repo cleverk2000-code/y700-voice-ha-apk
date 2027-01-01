@@ -61,6 +61,26 @@ class FotooLayoutTest {
         assertEquals(24f, FotooLayout.placeSizePx(36f),0.001f)
         assertEquals(68,FotooLayout.placeTopPx(100,29,3))
         assertNull(FotooLayout.placeTopPx(12,29,3))
+
+        val measure:(Float)->Int = { sz -> (sz * 1.2f).roundToInt() }
+        val normal = FotooLayout.fitAboveDate(100, 36f, measure)!!
+        assertEquals(24f, normal.sizePx, 0.001f)
+        assertEquals(3, normal.gapPx)
+        assertEquals(68, normal.topPx)
+        assertTrue(normal.topPx + normal.heightPx + normal.gapPx <= 100)
+
+        val tightGap = FotooLayout.fitAboveDate(30, 36f, measure)!!
+        assertEquals(24f, tightGap.sizePx, 0.001f)
+        assertEquals(1, tightGap.gapPx)
+        assertEquals(0, tightGap.topPx)
+        assertTrue(tightGap.topPx + tightGap.heightPx + tightGap.gapPx <= 30)
+
+        val tightScale = FotooLayout.fitAboveDate(24, 36f, measure)!!
+        assertTrue(tightScale.sizePx < 24f && tightScale.sizePx >= 36f * 0.42f)
+        assertTrue(tightScale.topPx >= 0)
+        assertTrue(tightScale.topPx + tightScale.heightPx + tightScale.gapPx <= 24)
+
+        assertNull(FotooLayout.fitAboveDate(10, 36f, measure))
     }
     @Test fun validatesSmallNativeWindowAndClipsScreenEdges(){
         val outside=FotooLayout.Box(1450,41,1650,215)
