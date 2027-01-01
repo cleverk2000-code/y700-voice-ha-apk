@@ -126,6 +126,7 @@ internal class WakeFrontEnd(val profile:WakeFrontEndProfile):AutoCloseable{
         check(handle!=0L){"입력 처리기를 초기화하지 못했습니다."}
     }
     val pairReport get()=beam?.takeIf{it.hasReport}?.health
+    @JvmOverloads
     fun advance(probe:Boolean=false){
         val beamPcm=beamOutput
         if(beamPcm!=null)requireNotNull(beam).process(input,beamPcm,probe)

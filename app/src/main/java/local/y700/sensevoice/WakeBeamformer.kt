@@ -50,6 +50,7 @@ internal class WakeBeamformer {
         private set
     val degraded get()=degenerateFrames>=125||health.repeatedCopy // 2.5 s of active, flat/duplicated input.
 
+    @JvmOverloads
     fun process(input:ShortArray,output:ShortArray,probe:Boolean=false){
         require(input.size==CAPTURE_FRAMES*2&&output.size==OUTPUT_FRAMES)
         var peakL=0
