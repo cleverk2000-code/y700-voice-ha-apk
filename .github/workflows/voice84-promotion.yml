@@ -1,0 +1,37 @@
+name: Promote verified 2.7.84 Voice build 130 to the Manager URL
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/voice84-promotion.yml']
+permissions:
+  contents: write
+jobs:
+  promote:
+    if: github.sha == '5ddba04de707956a7dc19ee024f0304ced1b82b7' || github.run_attempt == 1
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - shell: bash
+        run: |
+          set -euo pipefail
+          tag=google-v2.7.84
+          file=Y700-GoogleVoice-2.7.84.apk
+          gh release download "$tag" -p "$file" -p SHA256SUMS -D old
+          gh release download "$tag-r130" -p "$file" -D new
+          echo "1529b9125a7bc9b05e026ba1a9fbe65c33eef0c13d6fc5ae7786837dfc55c3c7  old/$file" | sha256sum -c
+          echo "acebfeb8080ace9b66fc2f0c1206dc04494e4e25865a830603b8b17ffc08d842  new/$file" | sha256sum -c
+          tools=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          "$tools/apksigner" verify --print-certs "new/$file" | grep -F '5a65d5e44d55932b3ac6b7827c9546dd71abe47ca090b10a8a3a468ec5a1bcda'
+          "$tools/aapt" dump badging "new/$file"|grep -F "package: name='local.y700.googlevoice' versionCode='130' versionName='2.7.84'"
+          sed 's/^1529b9125a7bc9b05e026ba1a9fbe65c33eef0c13d6fc5ae7786837dfc55c3c7 /acebfeb8080ace9b66fc2f0c1206dc04494e4e25865a830603b8b17ffc08d842 /' old/SHA256SUMS > new/SHA256SUMS
+          (cd new && sha256sum --ignore-missing -c SHA256SUMS)
+          tar czf prior-build128.tar.gz old
+          gh release upload "$tag" prior-build128.tar.gz
+          trap 'gh release upload "$tag" "old/$file" old/SHA256SUMS --clobber' ERR
+          gh release upload "$tag" "new/$file" new/SHA256SUMS --clobber
+          gh release download "$tag" -p "$file" -p SHA256SUMS -D verified
+          (cd verified && sha256sum --ignore-missing -c SHA256SUMS)
+          trap - ERR
+          gh release edit "$tag" --notes "Voice build 130 verified at 5ddba04de707956a7dc19ee024f0304ced1b82b7. This supersedes build 128. Manager, HA Voice and Capture are unchanged."
