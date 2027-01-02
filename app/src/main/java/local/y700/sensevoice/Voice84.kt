@@ -12,8 +12,8 @@ internal object Voice84 {
     fun diagnostics(c:Context,b:Bundle,recover:Boolean=false){
         val p=prefs(c)
         keys.forEach{b.putBoolean(it,on(c,it))}
-        b.putString("groq_model",p.getString("groq_model","openai/gpt-oss-20b"))
-        b.putString("groq_fallback",p.getString("groq_fallback","llama-3.3-70b-versatile"))
+        b.putString("groq_model",GroqIntentPlanner.model(c,false))
+        b.putString("groq_fallback",GroqIntentPlanner.model(c,true))
         b.putBoolean("aecEffective",Reply84.active)
         b.putString("pitchPath",Reply84.pitchMode)
         b.putString("aecState",Reply84.reason)

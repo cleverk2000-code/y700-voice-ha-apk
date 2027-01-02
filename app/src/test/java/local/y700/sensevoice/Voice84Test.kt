@@ -106,4 +106,14 @@ class Voice84Test {
         }
         assertTrue("Expected Nyquist suppression < 2000, got $maxOut",maxOut<2000)
     }
+
+    @Test fun groqModelDefaultsAndFallbackCodes(){
+        assertEquals("openai/gpt-oss-120b",GroqIntentPlanner.DEFAULT_MODEL)
+        assertEquals("openai/gpt-oss-20b",GroqIntentPlanner.DEFAULT_FALLBACK)
+        assertTrue(GroqIntentPlanner.shouldFallbackCode(429))
+        assertTrue(GroqIntentPlanner.shouldFallbackCode(503))
+        assertTrue(GroqIntentPlanner.shouldFallbackCode(404))
+        assertFalse(GroqIntentPlanner.shouldFallbackCode(200))
+        assertFalse(GroqIntentPlanner.shouldFallbackCode(401))
+    }
 }
