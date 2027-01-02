@@ -121,9 +121,18 @@ internal class MelonController(private val c:Context){
     private val previewWorker=Executors.newSingleThreadExecutor()
     private data class Preview(val term:String,val future:Future<List<MelonCleanSearch.Track>>)
     private var preview:Preview?=null
+    fun prewarm(){
+        runCatching{previewWorker.execute{runCatching{cleanSearch.prewarm()}}}
+    }
     @Synchronized fun preview(query:String){
         val term=MelonWebLogic.lookupText(query)
-        if(preview!=null||term.isBlank())return
+        if(term.isBlank())return
+        val existing=preview
+        if(existing!=null){
+            if(existing.term==term)return
+            existing.future.cancel(true)
+            preview=null
+        }
         preview=Preview(term,previewWorker.submit(Callable {
             MelonCleanSearch(c,http).exactRows(term,1550L){!Thread.currentThread().isInterrupted}
         }))
@@ -335,7 +344,7 @@ internal class MelonController(private val c:Context){
                 MelonThemeQueue.start(c,queue.map{ThemeTrack(it.id,it.title,it.artist)},label.ifBlank{"음악 검색"})
                 return MusicReply(label.ifBlank{"음악 검색"}+" "+queue.size+"곡을 연속 재생합니다.",true,"keep")
             }
-            return MusicReply(song.artist+"의 "+song.title+"을 재생합니다.",true,"keep")
+            return MusicReply(song.artist+"의 "+song.title+MelonSearchLogic.objectParticle(song.title)+" 재생합니다.",true,"keep")
         } finally{browser.close()}
     }
     private fun playSongs(list:List<Song>,alive:()->Boolean,timeout:Long,label:String="",verifyTrack:Boolean=false):MusicReply{
@@ -363,7 +372,7 @@ internal class MelonController(private val c:Context){
                     MelonThemeQueue.start(c,queue,label.ifBlank{"음악 검색"})
                     return MusicReply(label.ifBlank{"음악 검색"}+" "+queue.size+"곡을 연속 재생합니다.",true,"keep")
                 }
-                return MusicReply(song.artist+"의 "+song.title+"을 재생합니다.",true,"keep")
+                return MusicReply(song.artist+"의 "+song.title+MelonSearchLogic.objectParticle(song.title)+" 재생합니다.",true,"keep")
             }
         }
         return MusicReply("멜론 백그라운드 곡 재생을 확인하지 못했습니다. 화면은 유지합니다.",false,"keep")
@@ -390,18 +399,36 @@ internal class MelonController(private val c:Context){
             android.util.Log.i(MelonBackground.TAG,"RESOLVE_FOUND stage=artist_parallel id="+hit.id)
             return Resolved(listOf(Song(hit.id,hit.title,hit.artist)))
         }
-        val parallel=Executors.newFixedThreadPool(2)
+        val parallel=Executors.newFixedThreadPool(3)
         fun searching()=alive()&&!Thread.currentThread().isInterrupted
         fun resolveRows(words:String,ms:Long)=cleanSearch.exactRows(words,ms,::searching)
             .map{MelonWebLogic.Track(it.id,it.title,it.artists.joinToString(", "),it.album)}
         fun songs(hit:MelonWebLogic.Track)=Resolved(listOf(Song(hit.id,hit.title,hit.artist)))
         try {
             val done=ExecutorCompletionService<Pair<String,List<MelonWebLogic.Track>>>(parallel)
+            val exactRaw=java.util.concurrent.atomic.AtomicReference<List<MelonCleanSearch.Track>>(emptyList())
+            val pronStarted=java.util.concurrent.atomic.AtomicBoolean(false)
             fun submit(stage:String,work:()->List<MelonWebLogic.Track>){
                 done.submit(Callable {
                     stage to try{work()}catch(e:InterruptedException){throw e}
                         catch(e:Exception){logSearchError(stage,e);emptyList()}
                 })
+            }
+            fun launchPronunciation():Boolean {
+                if(left()<=900L||!pronStarted.compareAndSet(false,true))return false
+                android.util.Log.i(MelonBackground.TAG,"RESOLVE_STAGE pronunciation_parallel")
+                submit("pronunciation"){
+                    val hit=cleanSearch.search(query,left().coerceAtMost(7500L),{
+                        searching()&&artist?.result()==null
+                    },exactRaw.get())
+                    if(hit==null)emptyList()
+                    else {
+                        val track=MelonWebLogic.Track(hit.id,hit.title,hit.artists.joinToString(", "),hit.album)
+                        if(MelonConsensus.safeNumber(query,track.title)&&MelonConsensus.standard(query,track))listOf(track)
+                        else emptyList()
+                    }
+                }
+                return true
             }
             submit("exact"){
                 val term=MelonWebLogic.lookupText(query)
@@ -413,9 +440,10 @@ internal class MelonController(private val c:Context){
                     }catch(e:InterruptedException){throw e}
                     catch(_:Exception){null}finally{pending.cancel(true)}
                     if(warmed!=null)android.util.Log.i(MelonBackground.TAG,"RESOLVE_PREVIEW hit")
-                    val exact=warmed?.map{MelonWebLogic.Track(it.id,it.title,it.artists.joinToString(", "),it.album)}
-                        ?:if(searching()&&left()>100L)resolveRows(term,minOf(1550L,left())) else emptyList()
-                    exact.filter{MelonWebLogic.matchesLookup(query,it.title,it.artist)}
+                    val rawRows=warmed?:if(searching()&&left()>100L)cleanSearch.exactRows(term,minOf(1550L,left()),::searching) else emptyList()
+                    exactRaw.set(rawRows)
+                    rawRows.map{MelonWebLogic.Track(it.id,it.title,it.artists.joinToString(", "),it.album)}
+                        .filter{MelonWebLogic.matchesLookup(query,it.title,it.artist)}
                 }
             }
             submit("kakao"){
@@ -423,27 +451,79 @@ internal class MelonController(private val c:Context){
                 else webFallback.search(query,left(),::searching,false,::resolveRows).candidates.also { if(it.isEmpty())artist?.originalMissed() }
             }
             val rows=ArrayList<MelonWebLogic.Track>()
+            var pronTrack:MelonWebLogic.Track?=null
+            var exactDone=false
+            var kakaoDone=false
+            var expected=2
             var received=0
             var earlyAt=Long.MAX_VALUE
-            while(received<2&&alive()&&left()>0){
-                val wait=minOf(100L,left(),(earlyAt-SystemClock.elapsedRealtime()).coerceAtLeast(1L))
+            var pronReadyAt=Long.MAX_VALUE
+            while(received<expected&&alive()&&left()>0){
+                val nowMs=SystemClock.elapsedRealtime()
+                if(!exactDone&&!pronStarted.get()&&rows.isEmpty()&&nowMs-start>=1150L){
+                    if(launchPronunciation())expected++
+                }
+                val nextWake=minOf(earlyAt,pronReadyAt)
+                val wait=minOf(100L,left(),(nextWake-nowMs).coerceAtLeast(1L))
                 val completed=done.poll(wait,TimeUnit.MILLISECONDS)
                 if(completed!=null){
                     received++
                     var direct=false
-                    try{val result=completed.get();direct=result.first=="exact";rows.addAll(result.second)}
-                    catch(e:ExecutionException){logSearchError("parallel",e)}
-                    val pick=MelonConsensus.choose(query,rows).track
-                    if(direct&&pick!=null&&rows.distinctBy{it.id}.size==1&&
-                        MelonWebLogic.matches(query,pick.title,pick.artist)&&
-                        norm(MelonWebLogic.lookupText(query))==norm(pick.artist+" "+pick.title))return songs(pick)
-                    if(pick!=null&&MelonWebLogic.matches(query,pick.title,pick.artist)&&earlyAt==Long.MAX_VALUE)
-                        earlyAt=SystemClock.elapsedRealtime()+220L
+                    var stage=""
+                    var list=emptyList<MelonWebLogic.Track>()
+                    try{
+                        val result=completed.get()
+                        stage=result.first
+                        list=result.second
+                        direct=stage=="exact"
+                    }catch(e:ExecutionException){logSearchError("parallel",e)}
+                    when(stage){
+                        "exact" -> {
+                            exactDone=true
+                            rows.addAll(list)
+                            if(list.isEmpty()&&launchPronunciation())expected++
+                        }
+                        "kakao" -> {
+                            kakaoDone=true
+                            rows.addAll(list)
+                        }
+                        "pronunciation" -> {
+                            if(list.isNotEmpty()){
+                                pronTrack=list.first()
+                                if(pronReadyAt==Long.MAX_VALUE)pronReadyAt=SystemClock.elapsedRealtime()+450L
+                            }
+                        }
+                    }
+                    if(stage!="pronunciation"){
+                        val pick=MelonConsensus.choose(query,rows).track
+                        if(direct&&pick!=null&&rows.distinctBy{it.id}.size==1&&
+                            MelonWebLogic.matches(query,pick.title,pick.artist)&&
+                            norm(MelonWebLogic.lookupText(query))==norm(pick.artist+" "+pick.title))return songs(pick)
+                        if(pick!=null&&MelonWebLogic.matches(query,pick.title,pick.artist)&&earlyAt==Long.MAX_VALUE)
+                            earlyAt=SystemClock.elapsedRealtime()+220L
+                    }
+                    if(exactDone&&kakaoDone){
+                        val pick=MelonConsensus.choose(query,rows)
+                        if(pick.ambiguous)return Resolved(ambiguous=true,choices=pick.choices.map{Song(it.id,it.title,it.artist)})
+                        pick.track?.let{return songs(it)}
+                        artist?.originalMissed()
+                        corrected()?.let{return it}
+                        pronTrack?.let{
+                            android.util.Log.i(MelonBackground.TAG,"RESOLVE_FOUND stage=pronunciation_parallel id="+it.id)
+                            return songs(it)
+                        }
+                        if(launchPronunciation())expected++
+                    }
                 }
-                if(SystemClock.elapsedRealtime()>=earlyAt){
+                val tickNow=SystemClock.elapsedRealtime()
+                if(tickNow>=earlyAt){
                     val pick=MelonConsensus.choose(query,rows).track
                     if(pick!=null&&MelonWebLogic.matches(query,pick.title,pick.artist))return songs(pick)
                     earlyAt=Long.MAX_VALUE
+                }
+                if(exactDone&&pronTrack!=null&&tickNow>=pronReadyAt&&rows.isEmpty()){
+                    android.util.Log.i(MelonBackground.TAG,"RESOLVE_FOUND stage=pronunciation_fast id="+pronTrack.id)
+                    return songs(pronTrack)
                 }
             }
             if(!alive())return Resolved()
@@ -452,16 +532,7 @@ internal class MelonController(private val c:Context){
             pick.track?.let{return songs(it)}
             artist?.originalMissed()
             corrected()?.let{return it}
-            if(left()>900L){
-                val hit=try{cleanSearch.search(query,left().coerceAtMost(8000L)){
-                    alive()&&artist?.result()==null
-                }}catch(e:Exception){logSearchError("pronunciation",e);null}
-                if(hit!=null){
-                    val track=MelonWebLogic.Track(hit.id,hit.title,hit.artists.joinToString(", "),hit.album)
-                    if(MelonConsensus.safeNumber(query,track.title)&&MelonConsensus.standard(query,track))
-                        return songs(track)
-                }
-            }
+            pronTrack?.let{return songs(it)}
             return corrected()?:Resolved()
         } finally { parallel.shutdownNow();artist?.cancel() }
     }
@@ -479,7 +550,7 @@ internal class MelonController(private val c:Context){
     fun playBoxMatch(hit:JSONObject,alive:()->Boolean):MusicReply {
         val song=Song(hit.getString("id"),hit.getString("title"),hit.getString("artist"))
         if(!alive() || session(c)==null) return MusicReply("스피커 연결을 확인해 주세요.",false)
-        return playSongs(listOf(song),alive,6500L,verifyTrack=true)
+        return playSongs(listOf(song),alive,8500L,verifyTrack=true)
     }
     fun boxMatch(query:String,alive:()->Boolean):JSONObject? {
         val match=resolveSearch(query,10000L,alive)
@@ -487,7 +558,7 @@ internal class MelonController(private val c:Context){
         val song=match.songs.firstOrNull() ?: return null
         return JSONObject().put("id",song.id).put("title",song.title).put("artist",song.artist)
     }
-    fun execute(command:MusicCommand,searchBudget:Long=15000,playBudget:Long=6500,alternateQueries:List<String> = emptyList(),choose:((List<String>)->Int?)?=null,alive:()->Boolean):MusicReply{
+    fun execute(command:MusicCommand,searchBudget:Long=15000,playBudget:Long=9200,alternateQueries:List<String> = emptyList(),choose:((List<String>)->Int?)?=null,alive:()->Boolean):MusicReply{
         val a=command.action
         // End a transient duck before an explicit stop/pause so a subsequent focus gain
         // cannot undo that particular user-requested playback action.

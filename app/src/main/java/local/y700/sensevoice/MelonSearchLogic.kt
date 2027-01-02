@@ -34,10 +34,27 @@ internal object MelonSearchLogic{
         val key=norm(s)
         return (groups.filter{g->g.any{norm(it)==key}}.flatten()+s).filter{it.isNotBlank()}.distinctBy(::norm)
     }
+    private val multiArtistDelimiter=Regex("""\s*(?:,|&|\bfeat\.?\b|\bft\.?\b|\bfeaturing\b|\bwith\b|\s+[xX×]\s+)\s*""",RegexOption.IGNORE_CASE)
     private fun artistParts(s:String):List<String>{
         val raw=s.trim()
-        val p=Regex("^(.+?)\\s*\\(([^()]+)\\)\\s*$").matchEntire(raw)
-        return (listOf(raw)+if(p!=null)listOf(p.groupValues[1],p.groupValues[2])else emptyList()).filter{it.isNotBlank()}
+        val out=LinkedHashSet<String>()
+        fun addUnit(u:String){
+            val t=u.trim()
+            if(t.isEmpty())return
+            out.add(t)
+            val p=Regex("^(.+?)\\s*\\(([^()]+)\\)\\s*$").matchEntire(t)
+            if(p!=null){
+                val left=p.groupValues[1].trim()
+                val right=p.groupValues[2].trim()
+                if(left.isNotEmpty())out.add(left)
+                if(right.isNotEmpty())out.add(right)
+            }
+        }
+        addUnit(raw)
+        if(multiArtistDelimiter.containsMatchIn(raw)){
+            for(piece in multiArtistDelimiter.split(raw))addUnit(piece)
+        }
+        return out.toList()
     }
     private fun artistKeys(s:String)=artistParts(s).flatMap{expanded(it,artists)}.map(::norm).filter{it.isNotEmpty()}.toSet()
     private fun strictArtist(q:String,a:String)=artistKeys(q).intersect(artistKeys(a)).isNotEmpty()
@@ -135,7 +152,26 @@ internal object MelonSearchLogic{
         return if(titleMatches(query,title)&&MusicPhonetics.score(query,title)>=90)76 else 0
     }
     fun matches(query:String,title:String,artist:String)=matchRank(query,title,artist)>0
+    private val trackCredit=Regex("""\s*[(\[]\s*(?:feat(?:uring)?|ft|narr(?:ation)?|prod(?:uced by)?|prod\.?&?feat)\.?[^()\[\]]*[)\]]\s*$""",RegexOption.IGNORE_CASE)
+    private val trackVariant=Regex("""\b(?:live|acoustic|instrumental|inst|karaoke|remix|cover|remaster(?:ed)?|mr)\b|라이브|어쿠스틱|반주|노래방|리믹스|커버""",RegexOption.IGNORE_CASE)
     // Catalog selection is tolerant; actual playback identity remains literal in the title.
-    fun exactTrack(expectedTitle:String,expectedArtist:String,title:String,artist:String)=
-        norm(expectedTitle)==norm(title)&&norm(title).isNotBlank()&&strictArtist(expectedArtist,artist)
+    fun exactTrack(expectedTitle:String,expectedArtist:String,title:String,artist:String):Boolean{
+        val actualNorm=norm(title)
+        if(actualNorm.isBlank()||!strictArtist(expectedArtist,artist))return false
+        if(norm(expectedTitle)==actualNorm)return true
+        val expBase=norm(trackCredit.replace(expectedTitle,""))
+        val actBase=norm(trackCredit.replace(title,""))
+        if(expBase.isBlank()||expBase!=actBase)return false
+        return trackVariant.containsMatchIn(expectedTitle)==trackVariant.containsMatchIn(title)
+    }
+    fun objectParticle(text:String):String{
+        val cleaned=text.trim().trimEnd(')',']','"', '\'', '.', '!', '?')
+        val last=cleaned.lastOrNull{it.isLetterOrDigit()}?:return "을"
+        if(last in '가'..'힣')return if((last.code-0xAC00)%28!=0)"을" else "를"
+        if(last in '0'..'9')return if(last in setOf('0','1','3','6','7','8'))"을" else "를"
+        return when(last.lowercaseChar()){
+            'l','m','n','r' -> "을"
+            else -> "를"
+        }
+    }
 }

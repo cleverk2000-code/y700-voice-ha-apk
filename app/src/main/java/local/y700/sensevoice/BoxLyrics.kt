@@ -37,17 +37,27 @@ internal class BoxLyrics(private val c:Context,private val socket:()->WebSocket?
             job?.cancel(true)
             job=fetcher.submit {
                 val active={track==t && socket()===ws && !Thread.currentThread().isInterrupted}
+                val disk=runCatching{LyricsDiskCache.get(c,t)}.getOrNull()
+                if(disk!=null){
+                    if(active()) rows=if(disk.instrumental) emptyList() else disk.lines
+                    return@submit
+                }
                 val provider=LyricProviders({url,ms->
                     val request=Request.Builder().url(url).header("User-Agent","AriyaBOX/0.1").build()
                     check(request.url.isHttps)
                     val call=client.newCall(request)
                     call.timeout().timeout(ms,TimeUnit.MILLISECONDS)
                     call.execute().use {response->
+                        if(response.code==404||response.code==204)return@use null
                         if(!response.isSuccessful)throw LyricProviders.HttpFailure(response.code)
-                        LyricProviders.Reply(response.peekBody(2000000L).string())
+                        LyricProviders.Reply(response.peekBody(2000000L).string(),
+                            response.header("X-Match-Track-Id"),response.header("X-Match-Score")?.toDoubleOrNull())
                     }
-                },{SystemClock.elapsedRealtime()},active)
+                },{SystemClock.elapsedRealtime()},active,parallelFirstTwo=true)
                 val found=provider.lookup(t)
+                if(found.lines.isNotEmpty()||found.instrumental){
+                    LyricsDiskCache.put(c,t,found.lines,found.instrumental,found.source?.name?:"TRACK_TITLE")
+                }
                 if(active()) rows=if(found.instrumental) emptyList() else found.lines
             }
         }
@@ -55,7 +65,7 @@ internal class BoxLyrics(private val c:Context,private val socket:()->WebSocket?
             state.playbackSpeed,t.duration)
         val lines=rows
         val window=if(lines.isEmpty()) listOf("",t.title,t.artist)
-            else LyricLogic.window(lines,(position-250L).coerceAtLeast(0L)).subList(1,4)
+            else LyricLogic.windowWithInterlude(lines,(position-250L).coerceAtLeast(0L)).subList(1,4)
         val message=JSONObject().put("lyrics",JSONArray(window.map{it.take(140)})).toString()
         if(message!=last && ws.send(message)) last=message
     }

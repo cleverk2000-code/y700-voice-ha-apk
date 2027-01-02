@@ -61,5 +61,18 @@ class MelonSearchLogicTest{
     @Test fun exactPlayback(){
         assertTrue(MelonSearchLogic.exactTrack("좋은 날","아이유","좋은날","아이유"))
         assertFalse(MelonSearchLogic.exactTrack("좋은 날","아이유","좋은 날","다른 가수"))
+        assertTrue(MelonSearchLogic.exactTrack("APT.","ROSÉ, Bruno Mars","APT.","로제 (ROSÉ), Bruno Mars"))
+        assertTrue(MelonSearchLogic.exactTrack("APT.","ROSÉ, Bruno Mars","APT.","로제 (ROSÉ)"))
+        assertTrue(MelonSearchLogic.exactTrack("에잇 (Prod.&Feat. SUGA of BTS)","아이유","에잇","IU"))
+        assertFalse(MelonSearchLogic.exactTrack("에잇","아이유","에잇 (Live)","아이유"))
+        assertFalse(MelonSearchLogic.exactTrack("APT.","ROSÉ, Bruno Mars","APT.","다른 가수"))
+    }
+    @Test fun koreanObjectParticle(){
+        assertEquals("을",MelonSearchLogic.objectParticle("좋은 날"))
+        assertEquals("을",MelonSearchLogic.objectParticle("밤양갱"))
+        assertEquals("를",MelonSearchLogic.objectParticle("하입보이"))
+        assertEquals("를",MelonSearchLogic.objectParticle("라일락 (LILAC)"))
+        assertEquals("을",MelonSearchLogic.objectParticle("Seven"))
+        assertEquals("를",MelonSearchLogic.objectParticle("Dynamite"))
     }
 }

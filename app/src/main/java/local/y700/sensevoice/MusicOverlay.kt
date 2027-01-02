@@ -57,13 +57,32 @@ private class MusicView(c:Context):View(c){
             canvas.drawBitmap(art,null,rect,p);canvas.restore()
         }else{p.color=Color.WHITE;p.textSize=25f;canvas.drawText("♫",20f,h/2+8f,p)}
         val x=h+3f
+        val maxW=(266f-x).coerceAtLeast(24f)
         fun text(value:String,y:Float,size:Float,color:Int,bold:Boolean){
             p.textSize=size;p.color=color;p.typeface=Typeface.create("sans-serif",if(bold)Typeface.BOLD else Typeface.NORMAL)
             p.setShadowLayer(2f,0f,1f,Color.BLACK)
-            canvas.drawText(TextUtils.ellipsize(value,p,266f-x,TextUtils.TruncateAt.END).toString(),x,y,p);p.clearShadowLayer()
+            canvas.drawText(TextUtils.ellipsize(value,p,maxW,TextUtils.TruncateAt.END).toString(),x,y,p);p.clearShadowLayer()
         }
-        text(m.title,h/2-3f,16f,Color.WHITE,true)
-        text(m.artist,h/2+17f,12f,Color.rgb(220,231,236),false)
+        p.typeface=Typeface.create("sans-serif",Typeface.BOLD)
+        p.textSize=16f
+        val titleW=p.measureText(m.title)
+        if(titleW<=maxW){
+            text(m.title,h/2-3f,16f,Color.WHITE,true)
+            text(m.artist,h/2+17f,12f,Color.rgb(220,231,236),false)
+        }else{
+            p.textSize=13.2f
+            if(p.measureText(m.title)<=maxW){
+                text(m.title,h/2-3f,13.2f,Color.WHITE,true)
+                text(m.artist,h/2+16f,11.5f,Color.rgb(220,231,236),false)
+            }else{
+                p.textSize=11.8f;p.color=Color.WHITE;p.setShadowLayer(2f,0f,1f,Color.BLACK)
+                val layout=android.text.StaticLayout.Builder.obtain(m.title,0,m.title.length,p,maxW.toInt().coerceAtLeast(1))
+                    .setMaxLines(2).setEllipsize(TextUtils.TruncateAt.END).setIncludePad(false).build()
+                val topY=(h*0.14f).coerceAtLeast(6f)
+                canvas.save();canvas.translate(x,topY);layout.draw(canvas);canvas.restore();p.clearShadowLayer()
+                text(m.artist,(topY+layout.height+12.5f).coerceAtMost(h-7f),11f,Color.rgb(220,231,236),false)
+            }
+        }
         canvas.restore()
     }
 }

@@ -261,4 +261,55 @@ class LyricProvidersTest{
         assertNull(lookup(Double.NaN).source)
         assertNull(lookup(0.1).source)
     }
+
+    @Test fun parallelFirstTwoReturnsFastBugsWhileSlowLrclibIsStillRunning(){
+        val result=LyricProviders({url,_->
+            when{
+                "lrclib.net" in url->{
+                    Thread.sleep(600)
+                    null
+                }
+                "getSearchList" in url->reply(bugsSearch)
+                url.endsWith("/12")->reply("""{"lyrics":"1.0|fast bugs＃2.5|second line"}""")
+                else->null
+            }
+        },{System.currentTimeMillis()},{true},parallelFirstTwo=true).lookup(track)
+        assertEquals(LyricProviders.Source.BUGS,result.source)
+        assertEquals(listOf("fast bugs","second line"),result.lines.map{it.words})
+    }
+
+    @Test fun parallelFirstTwoFallsThroughToNeteaseWhenBothMiss(){
+        val result=LyricProviders({url,_->
+            when{
+                "lrclib.net" in url->null
+                "getSearchList" in url->reply("""{"ret_code":0,"list":[]}""")
+                "/api/search/get" in url->reply(neteaseSearch)
+                "/api/song/lyric" in url->reply("""{"code":200,"lrc":{"lyric":"[00:01]net1\n[00:02]net2"}}""")
+                else->null
+            }
+        },{0L},{true},parallelFirstTwo=true).lookup(track)
+        assertEquals(LyricProviders.Source.NETEASE,result.source)
+        assertEquals(listOf("net1","net2"),result.lines.map{it.words})
+    }
+
+    @Test fun diskCacheStoresReadsAndExpiresEntries(){
+        val dir=java.nio.file.Files.createTempDirectory("lyrics-cache-test").toFile()
+        try{
+            val now=1_700_000_000_000L
+            val rows=listOf(LyricLine(1000L,"line one"),LyricLine(3000L,"line two"))
+            LyricsDiskCache.putInDir(dir,track,rows,false,"BUGS",now)
+            val hit=LyricsDiskCache.getFromDir(dir,track.copy(title=" Demo ",id="other"),now+1000L)
+            assertNotNull(hit)
+            assertEquals("BUGS",hit!!.source)
+            assertFalse(hit.instrumental)
+            assertEquals(rows,hit.lines)
+            assertNull(LyricsDiskCache.getFromDir(dir,track,now+31L*24L*3600L*1000L))
+
+            val instTrack=track.copy(title="Piano Solo")
+            LyricsDiskCache.putInDir(dir,instTrack,emptyList(),true,"NETEASE",now)
+            val instHit=LyricsDiskCache.getFromDir(dir,instTrack,now+1000L)
+            assertNotNull(instHit)
+            assertTrue(instHit!!.instrumental)
+        }finally{dir.deleteRecursively()}
+    }
 }

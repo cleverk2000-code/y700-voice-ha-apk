@@ -47,6 +47,49 @@ internal object LyricLogic{
         val current=low-1
         return List(5){i->lines.getOrNull(current+i-2)?.words.orEmpty()}
     }
+    private const val INTERLUDE_MIN_GAP_MS=10_000L
+    private const val INTERLUDE_HOLD_MS=5_500L
+    private const val INTERLUDE_LEAD_MS=1_500L
+    fun windowWithInterlude(lines:List<LyricLine>,position:Long):List<String>{
+        var low=0;var high=lines.size
+        while(low<high){val mid=(low+high)/2;if(lines[mid].time<=position)low=mid+1 else high=mid}
+        val current=low-1
+        if(current>=0&&current+1<lines.size){
+            val curTime=lines[current].time
+            val nextTime=lines[current+1].time
+            if(nextTime-curTime>=INTERLUDE_MIN_GAP_MS&&
+                position-curTime>=INTERLUDE_HOLD_MS&&
+                nextTime-position>=INTERLUDE_LEAD_MS){
+                return listOf(
+                    lines.getOrNull(current-1)?.words.orEmpty(),
+                    lines[current].words,
+                    "♪",
+                    lines[current+1].words,
+                    lines.getOrNull(current+2)?.words.orEmpty()
+                )
+            }
+        }
+        return List(5){i->lines.getOrNull(current+i-2)?.words.orEmpty()}
+    }
+    fun nextTransitionDelayMs(lines:List<LyricLine>,position:Long,speed:Float):Long?{
+        if(lines.isEmpty()||!speed.isFinite()||speed<=0f)return null
+        var low=0;var high=lines.size
+        while(low<high){val mid=(low+high)/2;if(lines[mid].time<=position)low=mid+1 else high=mid}
+        val nextLineTime=lines.getOrNull(low)?.time?:return null
+        var target=nextLineTime
+        val current=low-1
+        if(current>=0){
+            val curTime=lines[current].time
+            if(nextLineTime-curTime>=INTERLUDE_MIN_GAP_MS){
+                val enterAt=curTime+INTERLUDE_HOLD_MS
+                val exitAt=nextLineTime-INTERLUDE_LEAD_MS
+                if(enterAt in (position+1) until exitAt)target=minOf(target,enterAt)
+                else if(exitAt in (position+1) until nextLineTime)target=minOf(target,exitAt)
+            }
+        }
+        val delta=(target-position).coerceAtLeast(1L)
+        return ((delta/speed).toLong()+8L).coerceAtLeast(16L)
+    }
     private fun clean(s:String)=Normalizer.normalize(s,Normalizer.Form.NFKC).trim()
     private val punctuation=Regex("[^\\p{L}\\p{N}]")
     fun norm(s:String)=clean(s).lowercase(Locale.ROOT).replace(punctuation,"")
@@ -67,21 +110,36 @@ internal object LyricLogic{
         }
         return parsed[0]?.takeIf{it.length in 2..8}
     }
+    private val multiArtist=Regex("""\s*(?:,|&|\bfeat\.?\b|\bft\.?\b|\bfeaturing\b|\bwith\b|\s+[xX×]\s+)\s*""",RegexOption.IGNORE_CASE)
     fun artistNames(s:String):List<String>{
         val raw=clean(s)
-        val names=mutableListOf(raw)
-        val split=bilingualTitle.matchEntire(raw)
-        if(split!=null){
-            val left=split.groupValues[1].trim()
-            val right=split.groupValues[2].trim()
-            val first=singleScript(left)
-            val second=singleScript(right)
-            if(first!=null&&second!=null&&first!=second&&!versionLabel.containsMatchIn(right)){
-                names.add(left)
-                names.add(right)
+        val names=mutableListOf<String>()
+        val extraAliases=mutableListOf<String>()
+        fun addUnit(u:String){
+            val trimmed=clean(u)
+            if(trimmed.isEmpty())return
+            names.add(trimmed)
+            val split=bilingualTitle.matchEntire(trimmed)
+            if(split!=null){
+                val left=split.groupValues[1].trim()
+                val right=split.groupValues[2].trim()
+                val first=singleScript(left)
+                val second=singleScript(right)
+                if(first!=null&&second!=null&&first!=second&&!versionLabel.containsMatchIn(right)){
+                    names.add(left)
+                    names.add(right)
+                    extraAliases.addAll(MelonSearchLogic.benchmarkArtistAliases(left))
+                    extraAliases.addAll(MelonSearchLogic.benchmarkArtistAliases(right))
+                }
             }
+            initials(norm(trimmed))?.let{names.add(it)}
+            extraAliases.addAll(MelonSearchLogic.benchmarkArtistAliases(trimmed))
         }
-        initials(norm(raw))?.let{names.add(it)}
+        addUnit(raw)
+        if(multiArtist.containsMatchIn(raw)){
+            for(piece in multiArtist.split(raw))addUnit(piece)
+        }
+        names.addAll(extraAliases)
         return names.filter{norm(it).isNotEmpty()}.distinctBy(::norm)
     }
     // Use only alternate spellings actually present in a provider's metadata.

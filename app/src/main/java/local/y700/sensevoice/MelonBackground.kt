@@ -32,8 +32,10 @@ internal object MelonBackground{
         val artist=track.artist
         if(title.isBlank()||artist.isBlank())return Result(false,"invalid_track")
         val methods=listOf("structured","plain","title_first")
-        for(method in methods){
-            if(!alive()||SystemClock.elapsedRealtime()>=end)return Result(false,"cancelled_or_timeout")
+        for((idx,method) in methods.withIndex()){
+            val nowMs=SystemClock.elapsedRealtime()
+            val remainingTotal=end-nowMs
+            if(!alive()||remainingTotal<=0L)return Result(false,"cancelled_or_timeout")
             val s=MelonController.session(c)?:return Result(false,"no_session")
             val actions=s.playbackState?.actions?:0L
             val search=(actions and PlaybackState.ACTION_PLAY_FROM_SEARCH)!=0L
@@ -52,25 +54,43 @@ internal object MelonBackground{
                 }
                 Log.i(TAG,"TRACK_ATTEMPT method=$method id="+track.id+" title="+title+" artist="+artist)
             }catch(e:Exception){Log.w(TAG,"TRACK_REJECTED method=$method "+e.javaClass.simpleName);continue}
-            val until=minOf(end,SystemClock.elapsedRealtime()+3200L)
+            val methodsLeft=(methods.size-idx).coerceAtLeast(1)
+            val slice=if(methodsLeft==1)remainingTotal.coerceAtMost(3100L)
+                else (remainingTotal/methodsLeft).coerceIn(1800L,3100L)
+            val until=minOf(end,SystemClock.elapsedRealtime()+slice)
             var confirmedAt=0L
+            var wrongSince=0L
+            var lastResumeAt=0L
             while(alive()&&SystemClock.elapsedRealtime()<until){
+                val loopNow=SystemClock.elapsedRealtime()
                 val current=MelonController.session(c)
                 val now=snapshot(current)
-                if(now.state==PlaybackState.STATE_PLAYING&&now.speed>0f&&matches(track,current)){
-                    if(confirmedAt==0L)confirmedAt=SystemClock.elapsedRealtime()
-                    if(SystemClock.elapsedRealtime()-confirmedAt>=350L){
+                val matched=matches(track,current)
+                if(now.state==PlaybackState.STATE_PLAYING&&now.speed>0f&&matched){
+                    wrongSince=0L
+                    if(confirmedAt==0L)confirmedAt=loopNow
+                    if(loopNow-confirmedAt>=350L){
                         Log.i(TAG,"TRACK_VERIFIED method=$method id="+track.id+" position="+now.position)
                         return Result(true,method)
                     }
                 }else{
-                    confirmedAt=0
+                    confirmedAt=0L
                     // Some Melon versions select metadata without starting playback after a pause.
-                    if(matches(track,current)&&now.state==PlaybackState.STATE_PAUSED&&SystemClock.elapsedRealtime()+500L<until){
+                    if(matched&&now.state==PlaybackState.STATE_PAUSED&&loopNow+500L<until&&loopNow-lastResumeAt>=900L){
+                        lastResumeAt=loopNow
                         runCatching{current?.transportControls?.play()}
                     }
+                    // If Melon switched to and stabilized on a clearly different song, move to next method early.
+                    val changed=now.title.isNotBlank()&&(now.title!=before.title||now.artist!=before.artist)
+                    if(!matched&&changed&&now.state==PlaybackState.STATE_PLAYING&&now.speed>0f){
+                        if(wrongSince==0L)wrongSince=loopNow
+                        if(methodsLeft>1&&loopNow-wrongSince>=700L){
+                            Log.i(TAG,"TRACK_EARLY_SWITCH method=$method observedTitle="+now.title)
+                            break
+                        }
+                    }else wrongSince=0L
                 }
-                Thread.sleep(160)
+                Thread.sleep(150)
             }
             val now=snapshot(MelonController.session(c))
             Log.i(TAG,"TRACK_UNVERIFIED method=$method state="+now.state+" observedTitle="+now.title+" observedArtist="+now.artist+" changed="+(before.title!=now.title||before.artist!=now.artist))
@@ -93,13 +113,21 @@ internal object MelonBackground{
         }catch(e:Exception){Log.w(TAG,"background method=$method exception="+e.javaClass.simpleName);return Result(false,"command_rejected")}
         Log.i(TAG,"background method=$method sent actions="+s.playbackState?.actions)
         val end=SystemClock.elapsedRealtime()+timeout
+        var lastResumeAt=0L
         while(alive()&&SystemClock.elapsedRealtime()<end){
-            val now=snapshot(MelonController.session(c))
-            if(now.state==PlaybackState.STATE_PLAYING&&now.speed>0f&&MelonSearchLogic.exactTrack(title,artist,now.title,now.artist)){
+            val loopNow=SystemClock.elapsedRealtime()
+            val current=MelonController.session(c)
+            val now=snapshot(current)
+            val matched=MelonSearchLogic.exactTrack(title,artist,now.title,now.artist)
+            if(now.state==PlaybackState.STATE_PLAYING&&now.speed>0f&&matched){
                 Log.i(TAG,"background method=$method verified state="+now.state+" position="+now.position+" speed="+now.speed)
                 return Result(true,"playing")
             }
-            Thread.sleep(180)
+            if(matched&&now.state==PlaybackState.STATE_PAUSED&&loopNow+500L<end&&loopNow-lastResumeAt>=900L){
+                lastResumeAt=loopNow
+                runCatching{current?.transportControls?.play()}
+            }
+            Thread.sleep(160)
         }
         val now=snapshot(MelonController.session(c))
         val changed=before.title!=now.title||before.artist!=now.artist

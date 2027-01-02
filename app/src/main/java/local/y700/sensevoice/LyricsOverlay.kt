@@ -36,13 +36,29 @@ internal class LyricsOverlay(private val context:Context){
     private var attachedTrusted=false
     private var attachedBox:FotooLayout.Box?=null
     private var geometryStatus=""
-    @Volatile private var request:Call?=null
+    private val activeCalls=java.util.Collections.newSetFromMap(java.util.concurrent.ConcurrentHashMap<Call,Boolean>())
     private var generation=0L
     private var pending=false
     private var nextFetch=0L
     @Volatile private var closed=false
     private var lastRows:List<String>?=null
     private var lastStatus=""
+    private data class SyncState(val basePos:Long,val updated:Long,val speed:Float,val duration:Long,val offset:Int,val transparency:Int,val musicVisible:Boolean,val hybrid:Boolean)
+    private var syncState:SyncState?=null
+    private val lyricTick=object:Runnable{
+        override fun run(){
+            if(closed||lines.isEmpty())return
+            val st=syncState?:return
+            val pos=LyricLogic.position(st.basePos,st.updated,SystemClock.elapsedRealtime(),st.speed,st.duration)+st.offset
+            show(LyricLogic.windowWithInterlude(lines,pos),st.transparency,st.musicVisible,st.hybrid)
+            scheduleNextTick(pos,st.speed)
+        }
+    }
+    private fun scheduleNextTick(position:Long,speed:Float){
+        main.removeCallbacks(lyricTick)
+        val delay=LyricLogic.nextTransitionDelayMs(lines,position,speed)?:return
+        if(delay in 16L..580L)main.postDelayed(lyricTick,delay)
+    }
     private fun status(value:String){if(lastStatus!=value){lastStatus=value;Log.i("Y700Lyrics",value)}}
     private fun read(c:MediaController):LyricTrack?{
         val m=c.metadata?:return null
@@ -58,7 +74,7 @@ internal class LyricsOverlay(private val context:Context){
         if(controller==null||state?.state!=PlaybackState.STATE_PLAYING){hide();return}
         val current=read(controller)?:run{hide();return}
         if(track!=current){
-            invalidateRequest();track=current;lines=emptyList();nextFetch=0
+            invalidateRequest();track=current;lines=emptyList();nextFetch=0;syncState=null
             lookupState=LyricLogic.LookupState.WAITING
             status("track changed duration_ms="+current.duration)
             hideWindow()
@@ -72,10 +88,20 @@ internal class LyricsOverlay(private val context:Context){
             status("lookup started")
             val id=generation
             worker.execute{
-                val result=runCatching{lookup(current,id)}
+                val disk=runCatching{LyricsDiskCache.get(context,current)}.getOrNull()
+                val result=if(disk!=null){
+                    Result.success(LyricProviders.Result(disk.lines,null,false,disk.instrumental))
+                }else{
+                    runCatching{lookup(current,id)}.also{r->
+                        val ok=r.getOrNull()
+                        if(ok!=null&&(ok.lines.isNotEmpty()||ok.instrumental)){
+                            LyricsDiskCache.put(context,current,ok.lines,ok.instrumental,ok.source?.name?:"TRACK_TITLE")
+                        }
+                    }
+                }
                 main.post{
                     if(closed||generation!=id||track!=current)return@post
-                    pending=false;request=null
+                    pending=false
                     lines=result.getOrNull()?.lines.orEmpty()
                     lookupState=when {
                         lines.isNotEmpty()->LyricLogic.LookupState.MATCHED
@@ -84,8 +110,8 @@ internal class LyricsOverlay(private val context:Context){
                         else->LyricLogic.LookupState.HTTP_ERROR
                     }
                     status(when(lookupState){
-                        LyricLogic.LookupState.MATCHED->"lookup matched source="+result.getOrNull()?.source?.name+" lines="+lines.size
-                        LyricLogic.LookupState.INSTRUMENTAL->"instrumental lyrics hidden source="+(result.getOrNull()?.source?.name?:"TRACK_TITLE")
+                        LyricLogic.LookupState.MATCHED->"lookup matched source="+(if(disk!=null)"DISK_CACHE("+disk.source+")" else result.getOrNull()?.source?.name)+" lines="+lines.size
+                        LyricLogic.LookupState.INSTRUMENTAL->"instrumental lyrics hidden source="+(if(disk!=null)"DISK_CACHE" else result.getOrNull()?.source?.name?:"TRACK_TITLE")
                         LyricLogic.LookupState.NO_SYNCED_LYRICS->"all lyric providers returned no matching synced lyrics"
                         else->"all lyric providers exhausted with errors"
                     })
@@ -114,7 +140,9 @@ internal class LyricsOverlay(private val context:Context){
             return
         }
         val position=LyricLogic.position(state.position,state.lastPositionUpdateTime,SystemClock.elapsedRealtime(),state.playbackSpeed,current.duration)+offset
-        show(LyricLogic.window(lines,position),transparency,musicVisible,hybrid)
+        syncState=SyncState(state.position,state.lastPositionUpdateTime,state.playbackSpeed,current.duration,offset,transparency,musicVisible,hybrid)
+        show(LyricLogic.windowWithInterlude(lines,position),transparency,musicVisible,hybrid)
+        scheduleNextTick(position,state.playbackSpeed)
     }
     @Volatile private var activeGeneration=0L
     private fun fetch(url:String,id:Long,timeoutMs:Long):LyricProviders.Reply?{
@@ -123,16 +151,18 @@ internal class LyricsOverlay(private val context:Context){
         call.timeout().timeout(timeoutMs,TimeUnit.MILLISECONDS)
         synchronized(this){
             if(activeGeneration!=id||closed){call.cancel();return null}
-            request=call
+            activeCalls.add(call)
         }
-        return call.execute().use{r->
-            if(r.code==404||r.code==204)return@use null
-            if(!r.isSuccessful)throw LyricProviders.HttpFailure(r.code,r.header("Retry-After")!=null)
-            val body=r.body?:return@use null
-            val src=body.source()
-            if(src.request(2000001L))error("Lyric response too large")
-            LyricProviders.Reply(src.readUtf8(),r.header("X-Match-Track-Id"),r.header("X-Match-Score")?.toDoubleOrNull())
-        }
+        return try{
+            call.execute().use{r->
+                if(r.code==404||r.code==204)return@use null
+                if(!r.isSuccessful)throw LyricProviders.HttpFailure(r.code,r.header("Retry-After")!=null)
+                val body=r.body?:return@use null
+                val src=body.source()
+                if(src.request(2000001L))error("Lyric response too large")
+                LyricProviders.Reply(src.readUtf8(),r.header("X-Match-Track-Id"),r.header("X-Match-Score")?.toDoubleOrNull())
+            }
+        }finally{activeCalls.remove(call)}
     }
     // A fresh instance lets the permission-gated diagnostic use the same provider chain,
     // without creating a window, altering playback, or reading or writing the overlay cache.
@@ -145,7 +175,8 @@ internal class LyricsOverlay(private val context:Context){
             fetch={url,timeout->fetch(url,id,timeout)},
             now={SystemClock.elapsedRealtime()},
             active={activeGeneration==id&&!closed},
-            report={Log.i("Y700Lyrics",it)}
+            report={Log.i("Y700Lyrics",it)},
+            parallelFirstTwo=true
         ).lookup(t)
     private fun geometryLog(value:String){
         if(geometryStatus!=value){geometryStatus=value;Log.i("Y700LyricHybrid",value)}
@@ -192,20 +223,26 @@ internal class LyricsOverlay(private val context:Context){
         if(lastRows!=visible||v.transparency!=transparency){lastRows=visible;v.rows=visible;v.transparency=transparency;v.invalidate()}
     }
     private fun hideWindow(){
+        main.removeCallbacks(lyricTick)
         val v=view;val manager=viewManager;view=null;viewManager=null;lastRows=null;attachedBox=null
         if(v!=null)try{manager?.removeViewImmediate(v)}catch(_:Exception){}
     }
     private fun invalidateRequest(){
         generation++;activeGeneration=generation;pending=false
-        synchronized(this){request?.cancel();request=null}
+        synchronized(this){
+            val copy=activeCalls.toList()
+            activeCalls.clear()
+            copy.forEach{runCatching{it.cancel()}}
+        }
     }
     fun hide(){
+        syncState=null
         hideWindow()
         geometryLog("inactive")
         if(pending){invalidateRequest();nextFetch=0L}
     }
     fun close(){
-        closed=true;invalidateRequest();hideWindow();main.removeCallbacksAndMessages(null)
+        closed=true;syncState=null;invalidateRequest();hideWindow();main.removeCallbacksAndMessages(null)
         worker.shutdownNow();http.dispatcher.cancelAll();http.connectionPool.evictAll();http.dispatcher.executorService.shutdown()
     }
 }
@@ -262,11 +299,21 @@ private class LyricView(c:Context):View(c){
         val weights=FotooLayout.lyricSlotWeights
         var y=vpad.toFloat()
         rows.take(FotooLayout.LYRIC_SLOTS).forEachIndexed{i,s->
-            val current=i==FotooLayout.CURRENT_LYRIC_SLOT
+            val distance=kotlin.math.abs(i-FotooLayout.CURRENT_LYRIC_SLOT)
+            val current=distance==0
             val slot=usable*weights[i]
             if(s.isNotBlank()){
-                val color=if(current)Color.WHITE else Color.rgb(185,198,212)
-                val line=fitted(s,available,(slot-4*unit).toInt().coerceAtLeast(1),(if(current)34f else 24f)*unit,color,current)
+                val color=when(distance){
+                    0 -> Color.WHITE
+                    1 -> Color.argb(220,200,214,228)
+                    else -> Color.argb(140,175,190,206)
+                }
+                val preferred=(when(distance){
+                    0 -> 34f
+                    1 -> 24f
+                    else -> 21f
+                })*unit
+                val line=fitted(s,available,(slot-4*unit).toInt().coerceAtLeast(1),preferred,color,current)
                 canvas.save()
                 canvas.clipRect(x.toFloat(),y,(x+available).toFloat(),y+slot)
                 canvas.translate(x.toFloat(),y+(slot-line.height)/2f)

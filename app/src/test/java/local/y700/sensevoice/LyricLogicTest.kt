@@ -86,4 +86,29 @@ class LyricLogicTest{
         assertTrue(LyricLogic.artistNames("에이비씨").contains("ABC"))
         assertFalse(LyricLogic.artistNames("가수에이비씨").contains("ABC"))
     }
+    @Test fun multiArtistAndBilingualAliasMatching(){
+        val nj=LyricTrack("Ditto","뉴진스","",185000,"")
+        assertTrue(LyricLogic.matches(nj,"Ditto","NewJeans",185.0))
+        val collab=LyricTrack("APT.","로제 (ROSÉ), Bruno Mars","",170000,"")
+        assertTrue(LyricLogic.matches(collab,"APT.","ROSÉ",170.0))
+        assertTrue(LyricLogic.matches(collab,"APT.","Bruno Mars",170.0))
+        assertFalse(LyricLogic.matches(collab,"APT.","Other Singer",170.0))
+    }
+    @Test fun interludeWindowAndExactTransitionTiming(){
+        val lines=listOf(
+            LyricLine(1000L,"first"),
+            LyricLine(5000L,"before break"),
+            LyricLine(20000L,"after break"),
+            LyricLine(24000L,"ending")
+        )
+        assertEquals("before break",LyricLogic.windowWithInterlude(lines,9000L)[2])
+        assertEquals("♪",LyricLogic.windowWithInterlude(lines,12000L)[2])
+        assertEquals("before break",LyricLogic.windowWithInterlude(lines,19000L)[2])
+        assertEquals("after break",LyricLogic.windowWithInterlude(lines,20000L)[2])
+        assertEquals(1508L,LyricLogic.nextTransitionDelayMs(lines,9000L,1f))
+        assertEquals(6508L,LyricLogic.nextTransitionDelayMs(lines,12000L,1f))
+        assertEquals(1008L,LyricLogic.nextTransitionDelayMs(lines,19000L,1f))
+        assertEquals(2008L,LyricLogic.nextTransitionDelayMs(lines,20000L,2f))
+        assertNull(LyricLogic.nextTransitionDelayMs(lines,25000L,1f))
+    }
 }

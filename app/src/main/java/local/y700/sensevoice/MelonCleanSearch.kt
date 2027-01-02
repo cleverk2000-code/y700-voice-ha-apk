@@ -125,6 +125,7 @@ internal class MelonCleanSearch(private val c:Context,private val http:OkHttpCli
                 .addQueryParameter("section",q.kind).addQueryParameter("sort","weight").build()
         }
     }
+    internal fun prewarm(){init()}
     private var nextRequest=0L
     @Volatile private var stopped=false
     private val pacing=Any()
@@ -134,7 +135,7 @@ internal class MelonCleanSearch(private val c:Context,private val http:OkHttpCli
             val delay=(nextRequest-now).coerceAtLeast(0)
             if(stopped||!alive()||now+delay+90>=end)return noResults
             if(delay>0)Thread.sleep(delay)
-            nextRequest=SystemClock.elapsedRealtime()+400
+            nextRequest=SystemClock.elapsedRealtime()+140
         }
         if(stopped||!alive())return noResults
         val remaining=end-SystemClock.elapsedRealtime()
@@ -204,7 +205,7 @@ internal class MelonCleanSearch(private val c:Context,private val http:OkHttpCli
         return fetch(Query("song",query),SystemClock.elapsedRealtime()+budget,alive).tracks
     }
 
-    @Synchronized fun search(input:String,budget:Long,alive:()->Boolean):Track? {
+    @Synchronized fun search(input:String,budget:Long,alive:()->Boolean,seedTracks:List<Track> = emptyList()):Track? {
         stopped=false
         val q=input.trim().take(150).takeIf{it.isNotBlank()}?:return null
         val end=SystemClock.elapsedRealtime()+budget.coerceAtMost(20_000)
@@ -213,16 +214,7 @@ internal class MelonCleanSearch(private val c:Context,private val http:OkHttpCli
         val pool=Executors.newFixedThreadPool(2)
         val people=LinkedHashSet<Artist>();val all=LinkedHashMap<String,Track>();val used=HashSet<Pair<String,String>>()
         var winner:Track?=null;var rank=emptyList<Pair<String,Int>>()
-        fun stage(vararg specs:Query){
-            val stageEnd=minOf(end,SystemClock.elapsedRealtime()+4000)
-            val futures=specs.filter{it.value.isNotBlank()&&used.add(it.kind to norm(it.value))}
-                .map{pool.submit<Results>{fetch(it,stageEnd-180,alive)}}
-            try{for(f in futures){
-                val left=stageEnd-SystemClock.elapsedRealtime()
-                if(left<=0)break
-                val r=runCatching{f.get(left,TimeUnit.MILLISECONDS)}.getOrDefault(noResults)
-                combine(all,r.tracks);people.addAll(r.people)
-            }} finally {futures.filterNot{it.isDone}.forEach{it.cancel(true)}}
+        fun evaluate(stageEnd:Long){
             winner=exact(q,all.values.toList())
             if(winner==null&&all.isNotEmpty()&&active()){
                 init()
@@ -231,10 +223,28 @@ internal class MelonCleanSearch(private val c:Context,private val http:OkHttpCli
                 winner=selectRank(rank,95,5)?.let{all[it]}
             }
         }
+        fun stage(vararg specs:Query){
+            val stageEnd=minOf(end,SystemClock.elapsedRealtime()+3500)
+            val futures=specs.filter{it.value.isNotBlank()&&used.add(it.kind to norm(it.value))}
+                .map{pool.submit<Results>{fetch(it,stageEnd-160,alive)}}
+            try{for(f in futures){
+                val left=stageEnd-SystemClock.elapsedRealtime()
+                if(left<=0)break
+                val r=runCatching{f.get(left,TimeUnit.MILLISECONDS)}.getOrDefault(noResults)
+                combine(all,r.tracks);people.addAll(r.people)
+            }} finally {futures.filterNot{it.isDone}.forEach{it.cancel(true)}}
+            evaluate(stageEnd)
+        }
         try {
             var p=explicitSplit.matchEntire(q)?.let{Split(it.groupValues[1].trim(),it.groupValues[2].trim(),true)}
             val whole=if(p!=null)p.artist+" "+p.title else q
-            stage(Query("total",whole))
+            if(seedTracks.isNotEmpty()){
+                combine(all,seedTracks)
+                used.add("song" to norm(whole))
+                evaluate(minOf(end,SystemClock.elapsedRealtime()+1200))
+                if(winner!=null||!active())return winner?.takeIf{alive()}
+            }
+            stage(Query("keyword",whole),Query("total",whole))
             if(winner!=null||!active())return winner?.takeIf{alive()}
             init()
             if(p==null)p=synchronized(resources){split(q)}

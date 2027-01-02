@@ -15,53 +15,97 @@ internal class LyricProviders(
     private val fetch:(String,Long)->Reply?,
     private val now:()->Long,
     private val active:()->Boolean,
-    private val report:(String)->Unit = {}
+    private val report:(String)->Unit = {},
+    private val parallelFirstTwo:Boolean = false
 ){
     data class Reply(val body:String,val matchId:String?=null,val matchScore:Double?=null)
     enum class Source(val budget:Long){ LRCLIB(5200), BUGS(9000), NETEASE(6200), LYRICSDB(6500) }
     data class Result(val lines:List<LyricLine>,val source:Source?,val hadError:Boolean,val instrumental:Boolean=false)
     private data class Candidate(val id:String,val rank:Int,val albumMatches:Boolean,val delta:Double,val exactRecording:Boolean)
     class HttpFailure(val code:Int,val retryAfter:Boolean=false):IOException()
-    private lateinit var provider:Source
-    private var deadline=0L
-    private var neteaseMatch:Candidate?=null
-    private var instrumental=false
-    private var error=false
+    private class RunContext(
+        val source:Source,
+        val deadline:Long,
+        val isActive:()->Boolean,
+        var instrumental:Boolean=false,
+        var error:Boolean=false,
+        var neteaseMatch:Candidate?=null
+    )
+    private data class StageOutcome(val source:Source,val lines:List<LyricLine>,val instrumental:Boolean,val hadError:Boolean,val neteaseMatch:Candidate?=null)
+
+    private fun runSource(t:LyricTrack,source:Source,isActive:()->Boolean,priorNetease:Candidate?=null):StageOutcome{
+        if(!isActive())return StageOutcome(source,emptyList(),false,false,priorNetease)
+        val ctx=RunContext(source,now()+source.budget,isActive,neteaseMatch=priorNetease)
+        report("provider="+source.name+" started")
+        val lines=try{
+            when(source){
+                Source.LRCLIB->lrclib(t,ctx)
+                Source.BUGS->bugs(t,ctx)
+                Source.NETEASE->netease(t,ctx)
+                Source.LYRICSDB->lyricsDb(t,ctx)
+            }
+        }catch(e:Exception){
+            if(!isActive())return StageOutcome(source,emptyList(),false,ctx.error,ctx.neteaseMatch)
+            ctx.error=true
+            report("provider="+source.name+" error="+e.javaClass.simpleName)
+            emptyList()
+        }
+        if(!isActive())return StageOutcome(source,emptyList(),false,ctx.error,ctx.neteaseMatch)
+        if(ctx.instrumental){
+            report("provider="+source.name+" confirmed instrumental")
+            return StageOutcome(source,emptyList(),true,ctx.error,ctx.neteaseMatch)
+        }
+        if(lines.isNotEmpty()){
+            report("provider="+source.name+" matched lines="+lines.size)
+            return StageOutcome(source,lines,false,ctx.error,ctx.neteaseMatch)
+        }
+        report("provider="+source.name+" unavailable")
+        return StageOutcome(source,emptyList(),false,ctx.error,ctx.neteaseMatch)
+    }
 
     fun lookup(t:LyricTrack):Result {
-        error=false;neteaseMatch=null;instrumental=false
         if(active()&&InstrumentalLyrics.titledInstrumental(t.title))
             return Result(emptyList(),null,false,instrumental=true)
-        for(source in Source.entries){
-            if(!active())return Result(emptyList(),null,error)
-            provider=source
-            deadline=now()+source.budget
-            report("provider="+source.name+" started")
-            val lines=try{
-                when(source){
-                    Source.LRCLIB->lrclib(t)
-                    Source.BUGS->bugs(t)
-                    Source.NETEASE->netease(t)
-                    Source.LYRICSDB->lyricsDb(t)
+        var anyError=false
+        var neteaseMatch:Candidate?=null
+        val remaining=if(parallelFirstTwo){
+            val raceDone=java.util.concurrent.atomic.AtomicBoolean(false)
+            val pool=java.util.concurrent.Executors.newFixedThreadPool(2)
+            val cs=java.util.concurrent.ExecutorCompletionService<StageOutcome>(pool)
+            val raceActive={active()&&!raceDone.get()&&!Thread.currentThread().isInterrupted}
+            val futures=listOf(Source.LRCLIB,Source.BUGS).map{src->
+                cs.submit(java.util.concurrent.Callable{runSource(t,src,raceActive)})
+            }
+            var instOutcome:StageOutcome?=null
+            try{
+                for(i in futures.indices){
+                    if(!active())return Result(emptyList(),null,anyError)
+                    val out=try{cs.take().get()}catch(_:Exception){null}?:continue
+                    if(out.hadError)anyError=true
+                    if(out.lines.isNotEmpty()){
+                        raceDone.set(true)
+                        return Result(out.lines,out.source,anyError)
+                    }
+                    if(out.instrumental&&instOutcome==null)instOutcome=out
                 }
-            }catch(e:Exception){
-                if(!active())return Result(emptyList(),null,error)
-                error=true
-                report("provider="+source.name+" error="+e.javaClass.simpleName)
-                emptyList()
+            }finally{
+                raceDone.set(true)
+                futures.forEach{it.cancel(true)}
+                pool.shutdownNow()
             }
-            if(!active())return Result(emptyList(),null,error)
-            if(instrumental){
-                report("provider="+source.name+" confirmed instrumental")
-                return Result(emptyList(),source,error,instrumental=true)
-            }
-            if(lines.isNotEmpty()){
-                report("provider="+source.name+" matched lines="+lines.size)
-                return Result(lines,source,error)
-            }
-            report("provider="+source.name+" unavailable")
+            if(instOutcome!=null)return Result(emptyList(),instOutcome.source,anyError,instrumental=true)
+            listOf(Source.NETEASE,Source.LYRICSDB)
+        }else Source.entries
+        for(source in remaining){
+            if(!active())return Result(emptyList(),null,anyError)
+            val out=runSource(t,source,active,neteaseMatch)
+            if(out.hadError)anyError=true
+            if(out.neteaseMatch!=null)neteaseMatch=out.neteaseMatch
+            if(!active())return Result(emptyList(),null,anyError)
+            if(out.instrumental)return Result(emptyList(),out.source,anyError,instrumental=true)
+            if(out.lines.isNotEmpty())return Result(out.lines,out.source,anyError)
         }
-        return Result(emptyList(),null,error)
+        return Result(emptyList(),null,anyError)
     }
 
     private fun encode(s:String)=URLEncoder.encode(s,"UTF-8")
@@ -69,31 +113,31 @@ internal class LyricProviders(
         base+"?"+fields.joinToString("&"){encode(it.first)+"="+encode(it.second)}
 
     // Retry only a failed GET, sharing the original provider deadline. Never log the URL or lyrics.
-    private fun get(stage:String,base:String,vararg fields:Pair<String,String>):Reply?{
+    private fun get(ctx:RunContext,stage:String,base:String,vararg fields:Pair<String,String>):Reply?{
         val request=if(fields.isEmpty())base else url(base,*fields)
         for(attempt in 1..2){
-            check(active()){"lookup cancelled"}
-            val remaining=deadline-now()
+            check(ctx.isActive()){"lookup cancelled"}
+            val remaining=ctx.deadline-now()
             if(remaining<=0)throw IOException("provider budget expired")
             val started=now()
             try{
                 val reply=fetch(request,minOf(remaining,3500L))
-                check(active()){"lookup cancelled"}
-                report("provider=$provider stage=$stage attempt=$attempt result="+
+                check(ctx.isActive()){"lookup cancelled"}
+                report("provider=${ctx.source} stage=$stage attempt=$attempt result="+
                     (if(reply==null)"miss" else "received")+" ms="+(now()-started))
                 return reply
             }catch(e:IOException){
-                if(!active())throw e
+                if(!ctx.isActive())throw e
                 val retryable=when(e){
                     is HttpFailure->!e.retryAfter&&e.code in setOf(408,500,502,503,504)
                     is SocketException,is EOFException,is InterruptedIOException->!Thread.currentThread().isInterrupted
                     else->false
                 }
-                val retry=attempt==1&&retryable&&deadline-now()>450
+                val retry=attempt==1&&retryable&&ctx.deadline-now()>450
                 val reason=if(e is HttpFailure)"HTTP_"+e.code else e.javaClass.simpleName
-                report("provider=$provider stage=$stage attempt=$attempt error=$reason retry=$retry")
+                report("provider=${ctx.source} stage=$stage attempt=$attempt error=$reason retry=$retry")
                 if(!retry){
-                    error=true
+                    ctx.error=true
                     // A failed candidate does not invalidate other verified IDs.
                     if(stage=="lyrics"&&retryable)return null
                     throw e
@@ -115,9 +159,9 @@ internal class LyricProviders(
     }
     private fun eligible(t:LyricTrack,rank:Int,seconds:Double)=
         rank==2&&t.duration>0L&&seconds.isFinite()&&seconds>0.0&&abs(seconds*1000-t.duration)<=5000
-    private fun usable(t:LyricTrack,rows:List<LyricLine>,exact:Boolean,explicit:Boolean=false):List<LyricLine>{
+    private fun usable(ctx:RunContext,t:LyricTrack,rows:List<LyricLine>,exact:Boolean,explicit:Boolean=false):List<LyricLine>{
         val payload=InstrumentalLyrics.classify(rows,explicit)
-        if(exact&&payload.instrumental)instrumental=true
+        if(exact&&payload.instrumental)ctx.instrumental=true
         return valid(t,payload.lines)
     }
     private fun candidate(t:LyricTrack,id:String,title:String,artists:List<String>,album:String,seconds:Double):Candidate?{
@@ -131,29 +175,29 @@ internal class LyricProviders(
     private fun ranked(candidates:List<Candidate>)=candidates.distinctBy{it.id}
         .sortedWith(compareByDescending<Candidate>{it.rank}.thenByDescending{it.albumMatches}.thenBy{it.delta})
 
-    private fun lrclib(t:LyricTrack):List<LyricLine>{
+    private fun lrclib(t:LyricTrack,ctx:RunContext):List<LyricLine>{
         val pairs=LyricLogic.searchPairs(t)
         if(pairs.isEmpty())return emptyList()
         fun lines(o:JSONObject):List<LyricLine>{
             val seconds=o.optDouble("duration",0.0)
             val rank=LyricLogic.matchRank(t,o.optString("trackName"),o.optString("artistName"),seconds)
             if(rank==0)return emptyList()
-            return usable(t,LyricLogic.parse(o.optString("syncedLyrics","")),eligible(t,rank,seconds),o.optBoolean("instrumental",false))
+            return usable(ctx,t,LyricLogic.parse(o.optString("syncedLyrics","")),eligible(t,rank,seconds),o.optBoolean("instrumental",false))
         }
         fun best(a:JSONArray):List<LyricLine>{
             val candidates=objects(a).filter{LyricLogic.matches(t,it.optString("trackName"),it.optString("artistName"),it.optDouble("duration",0.0))}
                 .sortedWith(compareByDescending<JSONObject>{ LyricLogic.matchRank(t,it.optString("trackName"),it.optString("artistName"),it.optDouble("duration",0.0)) }
                     .thenByDescending{ t.album.isNotBlank()&&LyricLogic.norm(t.album)==LyricLogic.norm(it.optString("albumName")) }
                     .thenBy{if(t.duration>0)abs(it.optDouble("duration",0.0)*1000-t.duration)else 0.0})
-            for(o in candidates){val l=lines(o);if(l.isNotEmpty()||instrumental)return l}
+            for(o in candidates){val l=lines(o);if(l.isNotEmpty()||ctx.instrumental)return l}
             return emptyList()
         }
         val first=pairs.first()
         val params=mutableListOf("track_name" to first.first,"artist_name" to first.second)
         if(t.album.isNotBlank())params.add("album_name" to t.album)
         if(t.duration>0)params.add("duration" to (t.duration/1000.0).roundToLong().toString())
-        get("exact","https://lrclib.net/api/get",*params.toTypedArray())?.let{
-            val l=lines(JSONObject(it.body));if(l.isNotEmpty()||instrumental)return l
+        get(ctx,"exact","https://lrclib.net/api/get",*params.toTypedArray())?.let{
+            val l=lines(JSONObject(it.body));if(l.isNotEmpty()||ctx.instrumental)return l
         }
         // A title-only query can surface the artist's other writing system. All results
         // still pass the same artist, edition and duration checks before parsing.
@@ -165,20 +209,20 @@ internal class LyricProviders(
             queries.add(listOf("track_name" to title))
         }
         for(fields in queries.take(5)){
-            val reply=get("search","https://lrclib.net/api/search",*fields.toTypedArray())?:continue
+            val reply=get(ctx,"search","https://lrclib.net/api/search",*fields.toTypedArray())?:continue
             val l=best(JSONArray(reply.body))
-            if(l.isNotEmpty()||instrumental)return l
+            if(l.isNotEmpty()||ctx.instrumental)return l
         }
         return emptyList()
     }
 
-    private fun bugs(t:LyricTrack):List<LyricLine>{
+    private fun bugs(t:LyricTrack,ctx:RunContext):List<LyricLine>{
         val tried=mutableSetOf<String>()
         val pairs=LyricLogic.searchPairs(t)
         val titles=(listOf(t.title)+pairs.map{it.first}).distinctBy(LyricLogic::norm)
         val queries=(titles+pairs.drop(1).map{it.first+" "+it.second}+(t.title+" "+t.artist)).distinct().take(4)
         for(query in queries){
-            val reply=get("search","https://m.bugs.co.kr/api/getSearchList",
+            val reply=get(ctx,"search","https://m.bugs.co.kr/api/getSearchList",
                 "type" to "track","query" to query,"page" to "1","size" to "30")?:continue
             val root=JSONObject(reply.body)
             if(root.optInt("ret_code",-1)!=0)throw IOException("Bugs search error")
@@ -189,19 +233,19 @@ internal class LyricProviders(
             })
             for(c in list.take(4)){
                 if(!tried.add(c.id))continue
-                val lyric=get("lyrics","https://music.bugs.co.kr/player/lyrics/T/"+c.id)?:continue
-                val l=usable(t,parseBugs(JSONObject(lyric.body).optString("lyrics")),c.exactRecording)
-                if(l.isNotEmpty()||instrumental)return l
+                val lyric=get(ctx,"lyrics","https://music.bugs.co.kr/player/lyrics/T/"+c.id)?:continue
+                val l=usable(ctx,t,parseBugs(JSONObject(lyric.body).optString("lyrics")),c.exactRecording)
+                if(l.isNotEmpty()||ctx.instrumental)return l
             }
         }
         return emptyList()
     }
 
-    private fun netease(t:LyricTrack):List<LyricLine>{
+    private fun netease(t:LyricTrack,ctx:RunContext):List<LyricLine>{
         val tried=mutableSetOf<String>()
         val queries=(listOf(t.title+" "+t.artist)+LyricLogic.searchPairs(t).map{it.first+" "+it.second}).distinct().take(4)
         for(query in queries){
-            val reply=get("search","https://music.163.com/api/search/get","s" to query,
+            val reply=get(ctx,"search","https://music.163.com/api/search/get","s" to query,
                 "type" to "1","offset" to "0","limit" to "12")?:continue
             val root=JSONObject(reply.body)
             if(root.optInt("code",200)!=200)throw IOException("NetEase search error")
@@ -215,18 +259,18 @@ internal class LyricProviders(
             })
             for(c in list.take(4)){
                 if(!tried.add(c.id))continue
-                if(neteaseMatch==null||c.exactRecording&&neteaseMatch?.exactRecording!=true)neteaseMatch=c
-                val response=get("lyrics","https://music.163.com/api/song/lyric","os" to "pc","id" to c.id,"lv" to "-1","tv" to "-1")?:continue
+                if(ctx.neteaseMatch==null||c.exactRecording&&ctx.neteaseMatch?.exactRecording!=true)ctx.neteaseMatch=c
+                val response=get(ctx,"lyrics","https://music.163.com/api/song/lyric","os" to "pc","id" to c.id,"lv" to "-1","tv" to "-1")?:continue
                 val rootLyric=JSONObject(response.body)
                 if(rootLyric.optInt("code",200)!=200)continue
-                val l=usable(t,LyricLogic.parse(rootLyric.optJSONObject("lrc")?.optString("lyric").orEmpty()),c.exactRecording)
-                if(l.isNotEmpty()||instrumental)return l
+                val l=usable(ctx,t,LyricLogic.parse(rootLyric.optJSONObject("lrc")?.optString("lyric").orEmpty()),c.exactRecording)
+                if(l.isNotEmpty()||ctx.instrumental)return l
             }
         }
         return emptyList()
     }
 
-    private fun lyricsDb(t:LyricTrack):List<LyricLine>{
+    private fun lyricsDb(t:LyricTrack,ctx:RunContext):List<LyricLine>{
         val base="https://lyricsdb.kollod.dev/api"
         val format=arrayOf("format" to "json","translation" to "none","pronunciation" to "none")
         fun decode(reply:Reply):List<LyricLine>{
@@ -234,9 +278,9 @@ internal class LyricProviders(
             return parseLyricsDb(JSONArray(reply.body))
         }
         // A NetEase recording previously verified against Melon metadata is safer than fuzzy matching.
-        neteaseMatch?.let{match->
-            val response=get("lyrics",base+"/lyrics","platform" to "netease","id" to match.id,*format)
-            if(response!=null){val l=usable(t,decode(response),match.exactRecording);if(l.isNotEmpty()||instrumental)return l}
+        ctx.neteaseMatch?.let{match->
+            val response=get(ctx,"lyrics",base+"/lyrics","platform" to "netease","id" to match.id,*format)
+            if(response!=null){val l=usable(ctx,t,decode(response),match.exactRecording);if(l.isNotEmpty()||ctx.instrumental)return l}
         }
         val pairs=LyricLogic.searchPairs(t)
         val queries=linkedSetOf<Triple<String,String,String>>()
@@ -247,19 +291,19 @@ internal class LyricProviders(
             if(album.isNotBlank())params.add("album" to album)
             if(t.duration>0)params.add("duration" to (t.duration/1000.0).toString())
             params.addAll(format)
-            val response=get("search",base+"/lyrics/fuzzy",*params.toTypedArray())?:continue
+            val response=get(ctx,"search",base+"/lyrics/fuzzy",*params.toTypedArray())?:continue
             val l=decode(response)
             if(l.isEmpty())continue
             val id=response.matchId?.takeIf{it.matches(Regex("[0-9a-fA-F-]{36}"))}?:continue
             if(response.matchScore?.let{it.isFinite()&&it in 0.8..1.0}!=true)continue
-            val meta=get("verify",base+"/tracks/"+id)?.let{JSONObject(it.body)}?:continue
+            val meta=get(ctx,"verify",base+"/tracks/"+id)?.let{JSONObject(it.body)}?:continue
             val seconds=meta.optDouble("durationMs",0.0)/1000.0
             val rank=strings(meta.optJSONArray("artists")).maxOfOrNull{
                 LyricLogic.matchRank(t,meta.optString("title"),it,seconds)
             }?:0
             if(rank>0){
-                val verified=usable(t,l,eligible(t,rank,seconds))
-                if(verified.isNotEmpty()||instrumental)return verified
+                val verified=usable(ctx,t,l,eligible(t,rank,seconds))
+                if(verified.isNotEmpty()||ctx.instrumental)return verified
             }
         }
         return emptyList()

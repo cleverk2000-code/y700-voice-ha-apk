@@ -85,6 +85,7 @@ class WakeService:Service(){
         google=GoogleSpeech(this,voiceWindow,cues)
         screenWake=ScreenWake(this)
         melon=MelonController(this)
+        lookahead.schedule({if(alive.get()&&MelonController.enabled(this))melon.prewarm()},4,TimeUnit.SECONDS)
         youtube=YouTubeController(this)
         getSystemService(NotificationManager::class.java).createNotificationChannel(NotificationChannel("wake_local","음성 호출 대기",NotificationManager.IMPORTANCE_LOW))
         tts=VoiceTtsRouter(this)
@@ -221,20 +222,23 @@ class WakeService:Service(){
         val musicEnabled=MelonController.enabled(this)
         val infoEnabled=prefs(this).getBoolean("voice_groq_enabled",true)&&GroqKeyVault.configured(this)
         val open=AtomicBoolean(true)
-        val used=AtomicBoolean(false)
+        val infoUsed=AtomicBoolean(false)
+        val lastMelonQuery=java.util.concurrent.atomic.AtomicReference("")
         var pending:java.util.concurrent.Future<*>?=null
         try{
             return listen(retries,start,recovery=FinalRecoveryMode.COMMAND){raw->
-                if(!open.get()||used.get()||!alive.get())return@listen
+                if(!open.get()||!alive.get())return@listen
                 pending?.cancel(false)
                 pending=lookahead.schedule(Runnable{
                     if(!open.get()||!alive.get())return@Runnable
                     val query=if(musicEnabled)MusicRouter.previewQuery(raw,areas)else null
                     if(query!=null){
-                        synchronized(open){if(open.get()&&used.compareAndSet(false,true))melon.preview(query)}
-                    }else if(infoEnabled){
+                        synchronized(open){
+                            if(open.get()&&lastMelonQuery.getAndSet(query)!=query)melon.preview(query)
+                        }
+                    }else if(infoEnabled&&!infoUsed.get()){
                         val q=InfoQuestionRouter.parse(raw){MusicRouter.areaPrefix(it,areas)}
-                        if(q!=null&&q.kind!=InfoKind.GENERAL&&open.get()&&used.compareAndSet(false,true))
+                        if(q!=null&&q.kind!=InfoKind.GENERAL&&open.get()&&infoUsed.compareAndSet(false,true))
                             runCatching{information.prefetch(q,raw)}
                     }
                 },180,TimeUnit.MILLISECONDS)
